@@ -1,7 +1,7 @@
 import { Sidebar } from "@/components/Sidebar"
 import { MobileNav } from "@/components/MobileNav"
 import { HomeDiscover } from "@/components/HomeDiscover"
-import { getDeals } from "@/lib/deals"
+import { getDeals } from "@/lib/dealsSnapshot"
 
 export default async function Home() {
   const initialActivities = await getDeals();

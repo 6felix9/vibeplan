@@ -1,6 +1,4 @@
-import { unstable_cache } from "next/cache";
-import { homeActivities, type HomeActivity } from "@/lib/homeActivities";
-import { supabase } from "@/lib/supabaseClient";
+import type { HomeActivity } from "@/lib/homeActivities";
 
 type DbDeal = {
   id: string;
@@ -8,8 +6,10 @@ type DbDeal = {
   category: string;
   description: string;
   image_url?: string | null;
+  image?: string | null;
   price?: string | number | null;
   time_info?: string | null;
+  time?: string | null;
   location?: string | null;
   discount?: string | null;
   vibe?: string | null;
@@ -32,7 +32,7 @@ export const mapDbDealToActivity = (deal: DbDeal, index: number): HomeActivity =
     "Default": "https://images.unsplash.com/photo-1500534314209-a25ddb2bd429?auto=format&fit=crop&w=900&q=80",
   };
 
-  const image = deal.image_url || defaultImages[deal.category] || defaultImages["Default"];
+  const image = deal.image_url || deal.image || defaultImages[deal.category] || defaultImages["Default"];
 
   return {
     id: deal.id,
@@ -41,7 +41,7 @@ export const mapDbDealToActivity = (deal: DbDeal, index: number): HomeActivity =
     description: deal.description,
     image,
     price: deal.price == null ? "Free entry" : String(deal.price),
-    time: deal.time_info ?? "Daily",
+    time: deal.time_info ?? deal.time ?? "Daily",
     location: deal.location ?? "Singapore",
     discount: deal.discount || undefined,
     vibe: deal.vibe ?? "Tasty, spontaneous, cozy",
@@ -50,62 +50,3 @@ export const mapDbDealToActivity = (deal: DbDeal, index: number): HomeActivity =
     noteClass,
   };
 };
-
-async function fetchDeals(): Promise<HomeActivity[]> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-
-  if (!supabaseUrl || !supabaseKey || supabaseUrl.includes("placeholder")) {
-    return homeActivities;
-  }
-
-  try {
-    const { data, error } = await supabase
-      .from("deals")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(50);
-
-    if (error) {
-      console.error("Error fetching deals from Supabase:", error);
-      return [];
-    }
-
-    return data ? data.map((deal, idx) => mapDbDealToActivity(deal, idx)) : [];
-  } catch (err) {
-    console.error("Failed to connect to Supabase:", err);
-    return [];
-  }
-}
-
-export const getDeals = unstable_cache(fetchDeals, ["home-deals"], {
-  revalidate: 3600,
-  tags: ["deals"],
-});
-
-export async function fetchDealsPage(offset: number, limit: number): Promise<HomeActivity[]> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-
-  if (!supabaseUrl || !supabaseKey || supabaseUrl.includes("placeholder")) {
-    return homeActivities.slice(offset, offset + limit);
-  }
-
-  try {
-    const { data, error } = await supabase
-      .from("deals")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    if (error) {
-      console.error("Error fetching deals page from Supabase:", error);
-      return [];
-    }
-
-    return data ? data.map((deal, idx) => mapDbDealToActivity(deal, offset + idx)) : [];
-  } catch (err) {
-    console.error("Failed to connect to Supabase:", err);
-    return [];
-  }
-}
