@@ -10,7 +10,7 @@ test_*.py
 # Exclude Python-specific files and runtime data (not needed for Next.js deployment)
 chromadb_api.py
 requirements.txt
-data/
+/data/
 *.log
 *.session
 tele_extracted*.json
