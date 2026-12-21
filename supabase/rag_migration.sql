@@ -31,10 +31,13 @@ create table if not exists deals (
   embedding        vector(1536)
 );
 
--- Index for fast ANN search
-create index if not exists deals_embedding_idx
-  on deals using ivfflat (embedding vector_cosine_ops)
-  with (lists = 100);
+-- No vector index on purpose: at this table size an exact scan takes a few ms
+-- and always returns the true nearest deals. The previous ivfflat index
+-- (lists = 100, created alongside the empty table, 1 probe by default) only searched a
+-- small fraction of rows and then applied match_deals' filters, silently
+-- dropping good matches. If deals grows past ~50k rows, add an HNSW index
+-- (pgvector >= 0.8 with iterative scans so filters don't starve results).
+drop index if exists deals_embedding_idx;
 
 -- Semantic search function called by the itinerary pipeline
 create or replace function match_deals(
