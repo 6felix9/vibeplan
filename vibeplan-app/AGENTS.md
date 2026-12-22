@@ -2,7 +2,7 @@
 
 ## Scope & Target
 - Reads deals from `src/data/deals.json` (Supabase is retired; Neon is next) and turns a free-text request into a short Singapore itinerary of 2–5 stops. The app never writes deals itself.
-- An itinerary must always come back. A single agent searches 1–3 times and returns deal IDs plus wording; code fills in every deal fact (price, link, coordinates) and rejects IDs it never retrieved. If the agent fails, the app builds one with fixed code instead, and without an OpenAI key it uses keyword search plus that same fixed code.
+- An itinerary must always come back. A single agent searches 1–3 times and returns deal IDs plus wording; code fills in every deal fact (price, link, coordinates) and rejects IDs it never retrieved. If the agent fails, the app builds one with fixed code instead, and without an LLM key it uses keyword search plus that same fixed code. The agent returns its plan through the `submit_plan` tool, not `outputType`: some SoCLaaS models invent deal IDs when tools and a response schema are combined.
 
 ## Architecture Decisions
 - The deals list is cached with the `"deals"` tag for 1h. The scraper busts it by POSTing to `/api/revalidate` (`Authorization: Bearer $REVALIDATE_SECRET`), so don't remove or rename that tag.

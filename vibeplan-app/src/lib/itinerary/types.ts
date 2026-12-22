@@ -97,6 +97,8 @@ export const DealSearchInputSchema = z.object({
   date: z.string().nullable().optional(),
   vibe: z.string().nullable().optional(),
   limit: z.number().int().min(1).max(12).default(8),
+  /** Skips the query embedding, so the search makes no network call. */
+  keywordOnly: z.boolean().optional(),
 });
 
 export type Itinerary = z.infer<typeof ItinerarySchema>;
