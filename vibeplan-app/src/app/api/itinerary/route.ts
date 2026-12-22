@@ -2,8 +2,7 @@ import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 import { createDealRepository } from "@/lib/itinerary/repository";
 import { generateItinerary } from "@/lib/itinerary/pipeline";
-import { createSupabaseServiceClient } from "@/lib/supabaseServer";
-import { checkItineraryRateLimit } from "@/lib/itinerary/rateLimit";
+import { checkItineraryRateLimit, SESSION_LIMIT } from "@/lib/itinerary/rateLimit";
 
 export const runtime = "nodejs";
 
@@ -20,53 +19,23 @@ export async function POST(request: Request) {
       hasSessionId: Boolean(body.sessionId),
     }));
 
-    if (body.sessionId) {
-      const supabase = createSupabaseServiceClient();
-      const { allowed, resetAt } = await checkItineraryRateLimit(body.sessionId, supabase);
-      if (!allowed) {
-        return NextResponse.json(
-          { error: "Daily limit reached", limit: 5, resetAt: resetAt?.toISOString() ?? null },
-          { status: 429 }
-        );
-      }
+    // Vercel sets x-forwarded-for itself; the first entry is the client.
+    const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || null;
+    const { allowed, resetAt } = checkItineraryRateLimit(body.sessionId, ip);
+    if (!allowed) {
+      return NextResponse.json(
+        {
+          error: "Daily limit reached",
+          limit: SESSION_LIMIT,
+          resetAt: resetAt?.toISOString() ?? null,
+        },
+        { status: 429 }
+      );
     }
 
+    // History is not stored until the Neon migration, so there is no historyId.
     const response = await generateItinerary(body, createDealRepository());
-
-    if (body.sessionId) {
-      const supabase = createSupabaseServiceClient();
-      const { data, error } = await supabase
-        .from("itinerary_history")
-        .insert({
-          session_id: body.sessionId,
-          query: body.query,
-          itinerary: response.itinerary,
-          constraints: response.constraints,
-          retrieval_mode: response.retrievalMode,
-          title: response.itinerary.title,
-          summary: response.itinerary.summary.description,
-          area: response.itinerary.summary.area,
-          budget: response.itinerary.summary.budget,
-          vibe: response.constraints.vibe,
-        })
-        .select("id")
-        .single();
-
-      if (error) {
-        console.error("Failed to save itinerary history:", error);
-      } else {
-        console.info("[itinerary:route] history_saved", JSON.stringify({
-          historyId: data?.id ?? null,
-        }));
-      }
-
-      return NextResponse.json({
-        ...response,
-        historyId: data?.id ?? null,
-      });
-    }
-
-    return NextResponse.json(response);
+    return NextResponse.json({ ...response, historyId: null });
   } catch (error) {
     console.error("Itinerary generation failed:", error);
 

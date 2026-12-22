@@ -1,35 +1,42 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-
-const DAILY_LIMIT = 5;
+// Temporary limiter until the Neon migration. Counts live in this server
+// instance's memory, so they reset on restart and are not shared between
+// instances. The session ID comes from the client, so it is backed by an IP
+// limit and an overall cap.
+export const SESSION_LIMIT = 5;
+const IP_LIMIT = 20;
+const TOTAL_LIMIT = 200;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export async function checkItineraryRateLimit(
+const hits = new Map<string, number[]>();
+
+export function checkItineraryRateLimit(
   sessionId: string,
-  supabase: SupabaseClient
-): Promise<{ allowed: boolean; resetAt: Date | null }> {
-  try {
-    const cutoff = new Date(Date.now() - WINDOW_MS).toISOString();
-    const { data, error } = await supabase
-      .from("itinerary_history")
-      .select("created_at")
-      .eq("session_id", sessionId)
-      .gte("created_at", cutoff)
-      .order("created_at", { ascending: true })
-      .limit(DAILY_LIMIT);
-
-    if (error) {
-      console.error("[rateLimit] failed to check rate limit, failing open:", error);
-      return { allowed: true, resetAt: null };
-    }
-
-    if (!data || data.length < DAILY_LIMIT) {
-      return { allowed: true, resetAt: null };
-    }
-
-    const resetAt = new Date(new Date(data[0].created_at).getTime() + WINDOW_MS);
-    return { allowed: false, resetAt };
-  } catch (err) {
-    console.error("[rateLimit] unexpected error, failing open:", err);
-    return { allowed: true, resetAt: null };
+  ip: string | null,
+  now = Date.now()
+): { allowed: boolean; resetAt: Date | null } {
+  const cutoff = now - WINDOW_MS;
+  for (const [key, times] of hits) {
+    const recent = times.filter((time) => time > cutoff);
+    if (recent.length) hits.set(key, recent);
+    else hits.delete(key);
   }
+
+  const limits: [string, number][] = [
+    [`session:${sessionId}`, SESSION_LIMIT],
+    ["total", TOTAL_LIMIT],
+  ];
+  if (ip) limits.push([`ip:${ip}`, IP_LIMIT]);
+
+  const resetTimes = limits.flatMap(([key, limit]) => {
+    const times = hits.get(key) ?? [];
+    return times.length >= limit ? [times[0] + WINDOW_MS] : [];
+  });
+  if (resetTimes.length) {
+    return { allowed: false, resetAt: new Date(Math.max(...resetTimes)) };
+  }
+
+  for (const [key] of limits) {
+    hits.set(key, [...(hits.get(key) ?? []), now]);
+  }
+  return { allowed: true, resetAt: null };
 }
