@@ -15,8 +15,8 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
-import IconLogo from "@/app/assets/Icon Logo.png";
-import FullLogo from "@/app/assets/Full Logo.png";
+import IconLogo from "@/app/assets/icon-logo.png";
+import FullLogo from "@/app/assets/full-logo.png";
 
 const primaryLinks = [
   { href: "/", label: "Discover", icon: Search },

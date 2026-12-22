@@ -2,7 +2,7 @@
 
 # Vibeplan
 
-<img src="vibeplan-app/src/app/assets/Icon Logo.png" alt="Vibeplan Icon" height="120" style="vertical-align: middle;" />&nbsp;&nbsp;<img src="vibeplan-app/src/app/assets/Full Logo.png" alt="Vibeplan" height="120" style="vertical-align: middle;" />
+<img src="vibeplan-app/src/app/assets/icon-logo.png" alt="Vibeplan Icon" height="120" style="vertical-align: middle;" />&nbsp;&nbsp;<img src="vibeplan-app/src/app/assets/full-logo.png" alt="Vibeplan" height="120" style="vertical-align: middle;" />
 
 *Find deals like never before*
 
