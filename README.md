@@ -127,17 +127,6 @@ If the query embedding fails or there is no OpenAI key, search runs on keywords 
 
 **Code** (in `vibeplan-app/`): ranking is in `src/lib/itinerary/hybridSearch.ts`; filters and data loading are in `src/lib/itinerary/repository.ts`. After changing `deals.json`, run `npm run embed:deals` to refresh `src/data/deal-embeddings.json`. Deals without an embedding can still be found by keyword.
 
-## Repo structure
-
-```
-.
-├── vibeplan-app/              Next.js app — deployed to Vercel
-├── telegram-scraper-python/   Telegram deal scraper — runs as GitHub Action
-├── supabase/                  Supabase migrations and config
-└── .github/workflows/
-    └── scrape.yml             Cron job: scrape + revalidate every 6h
-```
-
 ## Scraped channels
 
 The scraper currently pulls from these Telegram channels (defined in `TARGET_CHANNELS` in `telegram-scraper-python/scrape_to_supabase.py`):
@@ -152,32 +141,6 @@ The scraper currently pulls from these Telegram channels (defined in `TARGET_CHA
 | *(private channel)* | Private | `https://t.me/joinchat/TxqQuSdtT1fWlFFt` |
 
 To add a new channel, append to `TARGET_CHANNELS` — bare username for public channels, full `https://t.me/+...` URL for private invite links.
-
-## Quick start
-
-### App
-
-See [`vibeplan-app/README.md`](vibeplan-app/README.md) for local setup, env vars, and commands.
-
-```bash
-cd vibeplan-app
-npm install
-npm run dev        # http://localhost:3000
-```
-
-### Scraper
-
-See [`telegram-scraper-python/AGENTS.md`](telegram-scraper-python/AGENTS.md) for full details.
-
-```bash
-cd telegram-scraper-python
-source venv/bin/activate
-python scrape_to_supabase.py
-```
-
-## Deployment
-
-See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the complete Vercel + GitHub Actions setup, required secrets, and RAG initialisation.
 
 ## Origin
 
