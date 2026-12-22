@@ -1,6 +1,7 @@
 import dealEmbeddings from "@/data/deal-embeddings.json";
 import dealsSnapshot from "@/data/deals.json";
 import { buildIndex, hybridSearch } from "@/lib/itinerary/hybridSearch";
+import { getLlmConfig } from "@/lib/itinerary/llm";
 import { logItineraryStep, summarizeDeals } from "@/lib/itinerary/logging";
 import {
   DEAL_CATEGORIES,
@@ -28,7 +29,7 @@ type SnapshotDeal = {
 };
 
 const DEFAULT_LIMIT = 8;
-const MIN_SIMILARITY = 0.25;
+const MIN_SIMILARITY = 0.45;
 const EMBEDDING_TIMEOUT_MS = 8000;
 
 const KNOWN_CATEGORIES = new Set<string>(DEAL_CATEGORIES);
@@ -123,26 +124,23 @@ const index = buildIndex(
   }))
 );
 
-/** Embeds the query with the model and size the deals were embedded with. */
+/** Embeds the query with the model the deals were embedded with. */
 async function embedQuery(text: string): Promise<number[] | null> {
-  if (!process.env.OPENAI_API_KEY) return null;
+  const llm = getLlmConfig();
+  if (!llm) return null;
 
-  const response = await fetch("https://api.openai.com/v1/embeddings", {
+  const response = await fetch(`${llm.baseURL}/embeddings`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      Authorization: `Bearer ${llm.apiKey}`,
     },
-    body: JSON.stringify({
-      model: dealEmbeddings.model,
-      dimensions: dealEmbeddings.dimensions,
-      input: text,
-    }),
+    body: JSON.stringify({ model: dealEmbeddings.model, input: text }),
     signal: AbortSignal.timeout(EMBEDDING_TIMEOUT_MS),
   });
 
   if (!response.ok) {
-    throw new Error(`OpenAI embedding failed: ${response.status} ${await response.text()}`);
+    throw new Error(`Query embedding failed: ${response.status} ${await response.text()}`);
   }
 
   const data = (await response.json()) as { data?: Array<{ embedding?: number[] }> };

@@ -15,9 +15,8 @@ This monorepo deploys two services: the **Next.js app** to Vercel and the **Tele
    | `NEXT_PUBLIC_SUPABASE_URL` | yes | Supabase project URL |
    | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | yes | Supabase anon/publishable key |
    | `SUPABASE_SERVICE_ROLE_KEY` | yes | Service role key (server-side RAG) |
-   | `OPENAI_API_KEY` | yes | For itinerary generation |
-   | `OPENAI_MODEL` | optional | Defaults to `gpt-4.1-mini` |
-   | `OPENAI_EMBEDDING_MODEL` | optional | Defaults to `text-embedding-3-small` |
+   | `SOCLAAS_API_KEY` | yes | Itinerary agent and search embeddings |
+   | `SOCLAAS_MODEL` | optional | Defaults to `muse-glimmer-1.5` |
    | `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` | yes | Public Mapbox token for itinerary maps |
    | `REVALIDATE_SECRET` | yes | A random secret string — must match the GitHub secret |
 

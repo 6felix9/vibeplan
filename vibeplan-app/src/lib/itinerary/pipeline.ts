@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getLlmConfig, type LlmConfig } from "@/lib/itinerary/llm";
 import {
   logItineraryStep,
   summarizeDeals,
@@ -25,6 +26,7 @@ const MAX_SEARCHES = 3;
 const RESULTS_PER_SEARCH = 8;
 const MIN_STOPS = 2;
 const MAX_STOPS = 5;
+const AGENT_TIMEOUT_MS = 60_000;
 
 const ItineraryRequestSchema = z.object({
   query: z.string().trim().min(1),
@@ -33,7 +35,7 @@ const ItineraryRequestSchema = z.object({
 
 type ItineraryRequest = z.infer<typeof ItineraryRequestSchema>;
 
-// Every field is required-but-nullable: strict structured outputs reject optional fields.
+// Every field is required-but-nullable: strict tool schemas reject optional fields.
 const AgentSearchSchema = z.object({
   query: z
     .string()
@@ -82,14 +84,10 @@ const AGENT_INSTRUCTIONS = `You plan short Singapore itineraries (${MIN_STOPS}-$
 
 1. Call search_deals between 1 and ${MAX_SEARCHES} times. Prefer focused searches, one per kind of stop (e.g. dinner, dessert, an activity), over one blended search. If a search returns few or no deals, search again with fewer filters.
 2. Pick ${MIN_STOPS}-${MAX_STOPS} deals that fit the request's area, budget, timing and vibe, in a sensible order with short hops and no time clashes.
-3. Return the plan. Use only deal IDs that search_deals returned. Do not restate prices, addresses or links: those are filled in from the deal records. Describe only what the deal records say; never mention venues, activities or perks that are not in them.
+3. Call submit_plan with the plan. Use only deal IDs that search_deals returned. Do not restate prices, addresses or links: those are filled in from the deal records. Describe only what the deal records say; never mention venues, activities or perks that are not in them.
 4. If no deal covers part of the request, say so in the summary instead of implying it is covered.
 
 constraints describes the user's request: budget (S$ total) and other fields are null when the user did not say.`;
-
-function getModel() {
-  return process.env.OPENAI_MODEL || undefined;
-}
 
 function createDebugId() {
   return `itn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -305,36 +303,68 @@ function planToItinerary(plan: AgentPlan, retrieved: Map<string, Deal>, context:
 
 async function runAgentPipeline(
   request: ItineraryRequest,
-  repository: DealRepository
+  repository: DealRepository,
+  llm: LlmConfig
 ): Promise<ItineraryApiResponse> {
-  const { Agent, run, tool } = await import("@openai/agents");
+  const { Agent, OpenAIProvider, Runner, tool } = await import("@openai/agents");
   const context = { debugId: createDebugId() };
   const retrieved = new Map<string, Deal>();
-  const model = getModel();
-
-  logItineraryStep(context, "pipeline.start", {
-    query: request.query,
-    model: model ?? "sdk default",
-    repositoryMode: repository.mode,
-  });
-
-  const agent = new Agent({
-    ...(model ? { model } : {}),
-    name: "Itinerary Agent",
-    instructions: AGENT_INSTRUCTIONS,
-    tools: [makeSearchDealsTool(tool, repository, context, retrieved)],
-    outputType: AgentPlanSchema,
-  });
-
   let constraints = fallbackConstraints(request.query);
   let itinerary: Itinerary | null = null;
 
+  logItineraryStep(context, "pipeline.start", {
+    query: request.query,
+    model: llm.model,
+    repositoryMode: repository.mode,
+  });
+
+  // The plan comes back through a tool, not outputType: some SoCLaaS models skip the
+  // search and invent deal IDs when tools and a response schema are sent together.
+  const submitPlan = tool({
+    name: "submit_plan",
+    description: "Submit the finished plan. Call once, after search_deals has returned deals.",
+    parameters: AgentPlanSchema,
+    async execute(plan) {
+      itinerary = planToItinerary(plan, retrieved, context);
+      if (!itinerary) {
+        return `Rejected: fewer than ${MIN_STOPS} stops use a deal ID returned by search_deals. Fix the IDs and submit again.`;
+      }
+      constraints = { ...plan.constraints, query: plan.constraints.query || request.query };
+      return "Accepted.";
+    },
+  });
+
+  const agent = new Agent({
+    name: "Itinerary Agent",
+    model: llm.model,
+    instructions: AGENT_INSTRUCTIONS,
+    tools: [makeSearchDealsTool(tool, repository, context, retrieved), submitPlan],
+    // Every turn must call a tool, and the run ends once a plan is accepted.
+    modelSettings: { reasoning: { effort: llm.reasoningEffort }, toolChoice: "required" },
+    resetToolChoice: false,
+    toolUseBehavior: () =>
+      itinerary
+        ? { isFinalOutput: true, isInterrupted: undefined, finalOutput: "Accepted." }
+        : { isFinalOutput: false, isInterrupted: undefined },
+  });
+
+  const runner = new Runner({
+    // The SDK's client for any OpenAI-compatible API; baseURL points it at SoCLaaS.
+    modelProvider: new OpenAIProvider({
+      apiKey: llm.apiKey,
+      baseURL: llm.baseURL,
+      useResponses: false,
+    }),
+    // The SDK otherwise sends traces, including prompts, to OpenAI.
+    tracingDisabled: true,
+  });
+
   try {
-    // Up to MAX_SEARCHES tool turns plus the final answer, with one turn of slack.
-    const result = await run(agent, request.query, { maxTurns: MAX_SEARCHES + 2 });
-    const plan = AgentPlanSchema.parse(result.finalOutput);
-    constraints = { ...plan.constraints, query: plan.constraints.query || request.query };
-    itinerary = planToItinerary(plan, retrieved, context);
+    // Up to MAX_SEARCHES search turns plus the plan, with two turns of slack for a rejected plan.
+    await runner.run(agent, request.query, {
+      maxTurns: MAX_SEARCHES + 3,
+      signal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+    });
   } catch (error) {
     logItineraryStep(context, "agent.error", {
       message: error instanceof Error ? error.message : String(error),
@@ -376,7 +406,8 @@ export async function generateItinerary(
 ): Promise<ItineraryApiResponse> {
   const request = ItineraryRequestSchema.parse(rawRequest);
 
-  if (!process.env.OPENAI_API_KEY) {
+  const llm = getLlmConfig();
+  if (!llm) {
     const constraints = fallbackConstraints(request.query);
     const deals = await repository.searchDeals(constraintsToSearch(constraints));
 
@@ -390,5 +421,5 @@ export async function generateItinerary(
     };
   }
 
-  return runAgentPipeline(request, repository);
+  return runAgentPipeline(request, repository, llm);
 }
