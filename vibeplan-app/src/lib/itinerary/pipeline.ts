@@ -26,7 +26,8 @@ const MAX_SEARCHES = 3;
 const RESULTS_PER_SEARCH = 8;
 const MIN_STOPS = 2;
 const MAX_STOPS = 5;
-const AGENT_TIMEOUT_MS = 60_000;
+// Leaves room for the fallback inside the itinerary route's maxDuration.
+const AGENT_TIMEOUT_MS = 30_000;
 
 const ItineraryRequestSchema = z.object({
   query: z.string().trim().min(1),
@@ -216,7 +217,8 @@ function makeSearchDealsTool(
   createTool: typeof import("@openai/agents").tool,
   repository: DealRepository,
   context: ItineraryLogContext,
-  retrieved: Map<string, Deal>
+  retrieved: Map<string, Deal>,
+  pendingSearches: Set<Promise<Deal[]>>
 ) {
   let calls = 0;
 
@@ -232,18 +234,24 @@ function makeSearchDealsTool(
       }
 
       logItineraryStep(context, "tool.search_deals.start", { call, input });
-      const deals = await repository.searchDeals(
-        {
-          query: input.query,
-          area: input.area,
-          max_price: input.max_price,
-          categories: input.categories ?? undefined,
-          vibe: input.vibe,
-          limit: RESULTS_PER_SEARCH,
-        },
-        context.debugId
-      );
-      for (const deal of deals) retrieved.set(deal.id, deal);
+      const search = repository
+        .searchDeals(
+          {
+            query: input.query,
+            area: input.area,
+            max_price: input.max_price,
+            categories: input.categories ?? undefined,
+            vibe: input.vibe,
+            limit: RESULTS_PER_SEARCH,
+          },
+          context.debugId
+        )
+        .then((found) => {
+          for (const deal of found) retrieved.set(deal.id, deal);
+          return found;
+        });
+      pendingSearches.add(search);
+      const deals = await search.finally(() => pendingSearches.delete(search));
       logItineraryStep(context, "tool.search_deals.done", {
         call,
         count: deals.length,
@@ -309,6 +317,8 @@ async function runAgentPipeline(
   const { Agent, OpenAIProvider, Runner, tool } = await import("@openai/agents");
   const context = { debugId: createDebugId() };
   const retrieved = new Map<string, Deal>();
+  const pendingSearches = new Set<Promise<Deal[]>>();
+  const timeout = AbortSignal.timeout(AGENT_TIMEOUT_MS);
   let constraints = fallbackConstraints(request.query);
   let itinerary: Itinerary | null = null;
 
@@ -325,11 +335,20 @@ async function runAgentPipeline(
     description: "Submit the finished plan. Call once, after search_deals has returned deals.",
     parameters: AgentPlanSchema,
     async execute(plan) {
-      itinerary = planToItinerary(plan, retrieved, context);
-      if (!itinerary) {
+      // Tool calls from one turn run concurrently: let that turn's searches start and finish
+      // before checking IDs.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      while (pendingSearches.size) await Promise.allSettled(pendingSearches);
+
+      if (timeout.aborted) return "Too late: the run timed out.";
+      if (itinerary) return "Already accepted.";
+      // Kept even if the plan is rejected: the fallback reads the request better with these.
+      constraints = { ...plan.constraints, query: plan.constraints.query || request.query };
+      const checked = planToItinerary(plan, retrieved, context);
+      if (!checked) {
         return `Rejected: fewer than ${MIN_STOPS} stops use a deal ID returned by search_deals. Fix the IDs and submit again.`;
       }
-      constraints = { ...plan.constraints, query: plan.constraints.query || request.query };
+      itinerary = checked;
       return "Accepted.";
     },
   });
@@ -338,7 +357,7 @@ async function runAgentPipeline(
     name: "Itinerary Agent",
     model: llm.model,
     instructions: AGENT_INSTRUCTIONS,
-    tools: [makeSearchDealsTool(tool, repository, context, retrieved), submitPlan],
+    tools: [makeSearchDealsTool(tool, repository, context, retrieved, pendingSearches), submitPlan],
     // Every turn must call a tool, and the run ends once a plan is accepted.
     modelSettings: { reasoning: { effort: llm.reasoningEffort }, toolChoice: "required" },
     resetToolChoice: false,
@@ -361,10 +380,15 @@ async function runAgentPipeline(
 
   try {
     // Up to MAX_SEARCHES search turns plus the plan, with two turns of slack for a rejected plan.
-    await runner.run(agent, request.query, {
+    const run = runner.run(agent, request.query, {
       maxTurns: MAX_SEARCHES + 3,
-      signal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+      signal: timeout,
     });
+    // The signal alone is not enough: the client sleeps through it when a 429 says Retry-After.
+    const timedOut = new Promise<never>((_, reject) => {
+      timeout.addEventListener("abort", () => reject(timeout.reason), { once: true });
+    });
+    await Promise.race([run, timedOut]);
   } catch (error) {
     logItineraryStep(context, "agent.error", {
       message: error instanceof Error ? error.message : String(error),
@@ -373,14 +397,19 @@ async function runAgentPipeline(
 
   if (!itinerary) {
     // The agent failed or picked too few real deals: build the plan in code from what was found.
+    // After a timeout, skip query embeddings: they come from the same slow host.
+    const keywordOnly = timeout.aborted;
     let deals = Array.from(retrieved.values());
     if (deals.length < MIN_STOPS) {
       logItineraryStep(context, "fallback.search", { retrievedCount: deals.length });
-      deals = await repository.searchDeals(constraintsToSearch(constraints), context.debugId);
+      deals = await repository.searchDeals(
+        { ...constraintsToSearch(constraints), keywordOnly },
+        context.debugId
+      );
     }
     if (deals.length < MIN_STOPS) {
       deals = await repository.searchDeals(
-        { query: request.query, limit: RESULTS_PER_SEARCH },
+        { query: request.query, limit: RESULTS_PER_SEARCH, keywordOnly },
         context.debugId
       );
     }

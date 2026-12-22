@@ -5,6 +5,8 @@ import { generateItinerary } from "@/lib/itinerary/pipeline";
 import { checkItineraryRateLimit, SESSION_LIMIT } from "@/lib/itinerary/rateLimit";
 
 export const runtime = "nodejs";
+// Covers the 30s agent timeout plus the fallback searches.
+export const maxDuration = 60;
 
 const ItineraryRouteRequestSchema = z.object({
   query: z.string().trim().min(1),

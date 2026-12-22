@@ -162,7 +162,9 @@ export class SnapshotDealRepository implements DealRepository {
 
     let queryVector: number[] | null = null;
     try {
-      queryVector = await embedQuery([input.query, input.vibe].filter(Boolean).join("\n"));
+      if (!input.keywordOnly) {
+        queryVector = await embedQuery([input.query, input.vibe].filter(Boolean).join("\n"));
+      }
     } catch (error) {
       console.warn("Query embedding failed; searching by keyword only.", error);
     }
