@@ -1,5 +1,19 @@
 import { z } from "zod";
 
+// Must match ALLOWED_CATEGORIES in telegram-scraper-python/scrape_to_supabase.py.
+export const DEAL_CATEGORIES = [
+  "Artsy",
+  "Event",
+  "Food",
+  "Sports",
+  "Shopping",
+  "Offer",
+  "Outdoor",
+  "Games",
+  "Culture",
+  "Promo",
+] as const;
+
 export const CoordinatesSchema = z.object({
   lat: z.number(),
   lng: z.number(),
@@ -63,13 +77,14 @@ export const DealSchema = z.object({
   description: z.string(),
   category: z.string(),
   source: z.string(),
-  source_url: z.string().url(),
-  price: z.number(),
+  source_url: z.string().url().nullable(),
+  /** What you pay in S$, or null when the deal does not state an amount (e.g. "1-for-1"). */
+  price: z.number().nullable(),
+  price_text: z.string().nullable(),
   discount_amount: z.number().nullable(),
   location: z.string(),
   lat: z.number().nullable(),
   lng: z.number().nullable(),
-  expiry_at: z.string(),
   tags: z.array(z.string()),
   best_time: z.string(),
 });
@@ -90,10 +105,13 @@ export type ItineraryConstraints = z.infer<typeof ItineraryConstraintsSchema>;
 export type Deal = z.infer<typeof DealSchema>;
 export type DealSearchInput = z.infer<typeof DealSearchInputSchema>;
 
+/** "supabase" only appears on itineraries saved before the move off Supabase. */
+export type RetrievalMode = "snapshot" | "supabase";
+
 export type ItineraryApiResponse = {
   itinerary: Itinerary;
   constraints: ItineraryConstraints;
-  retrievalMode: "supabase";
+  retrievalMode: RetrievalMode;
 };
 
 export type SwapPreference = "similar" | "cheaper" | "closer" | "romantic" | "indoor";

@@ -1,0 +1,53 @@
+// Embeds every deal in src/data/deals.json into src/data/deal-embeddings.json.
+// Run after changing deals.json: npm run embed:deals
+import { readFile, writeFile } from "node:fs/promises";
+
+const MODEL = process.env.OPENAI_EMBEDDING_MODEL || "text-embedding-3-small";
+const DIMENSIONS = 512;
+const BATCH_SIZE = 100;
+const dataDir = new URL("../src/data/", import.meta.url);
+
+if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is required.");
+
+// Same fields as build_embedding_text in telegram-scraper-python/scrape_to_supabase.py.
+const embeddingText = (deal) =>
+  [
+    deal.title,
+    deal.description ?? "",
+    `Category: ${deal.category}`,
+    `Location: ${deal.location ?? "Singapore"}`,
+    `Price: ${deal.price ?? ""}`,
+    `Discount: ${deal.discount ?? ""}`,
+    `Vibe: ${deal.vibe ?? ""}`,
+    `Tags: ${(deal.tags ?? []).join(", ")}`,
+  ].join("\n");
+
+const deals = JSON.parse(await readFile(new URL("deals.json", dataDir), "utf8"));
+const vectors = {};
+
+for (let start = 0; start < deals.length; start += BATCH_SIZE) {
+  const batch = deals.slice(start, start + BATCH_SIZE);
+  const response = await fetch("https://api.openai.com/v1/embeddings", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+    },
+    // base64 is little-endian float32, which the app decodes directly.
+    body: JSON.stringify({
+      model: MODEL,
+      dimensions: DIMENSIONS,
+      encoding_format: "base64",
+      input: batch.map(embeddingText),
+    }),
+  });
+  if (!response.ok) throw new Error(`Embedding failed: ${response.status} ${await response.text()}`);
+  const { data } = await response.json();
+  for (const { index, embedding } of data) vectors[batch[index].id] = embedding;
+}
+
+await writeFile(
+  new URL("deal-embeddings.json", dataDir),
+  `${JSON.stringify({ model: MODEL, dimensions: DIMENSIONS, vectors }, null, 1)}\n`
+);
+console.log(`Embedded ${Object.keys(vectors).length} deals with ${MODEL} (${DIMENSIONS} dimensions).`);

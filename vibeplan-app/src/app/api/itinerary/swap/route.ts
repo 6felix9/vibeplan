@@ -11,6 +11,7 @@ import type { Deal, SwapPreference } from "@/lib/itinerary/types";
 import {
   dealToActivity,
   getActivityEstimate,
+  getDealCost,
   replaceActivity,
 } from "@/lib/itinerary/ui";
 
@@ -47,6 +48,11 @@ function preferenceQuery(preference: SwapPreference, target: z.infer<typeof Itin
   }
 }
 
+// Deals with no stated price sort last.
+function comparePrices(a: Deal, b: Deal) {
+  return (getDealCost(a) ?? Number.MAX_VALUE) - (getDealCost(b) ?? Number.MAX_VALUE);
+}
+
 function rankCandidates(
   deals: Deal[],
   preference: SwapPreference,
@@ -54,9 +60,7 @@ function rankCandidates(
 ) {
   return [...deals].sort((a, b) => {
     if (preference === "cheaper") {
-      const aPrice = Math.max(a.price - (a.discount_amount ?? 0), 0);
-      const bPrice = Math.max(b.price - (b.discount_amount ?? 0), 0);
-      return aPrice - bPrice;
+      return comparePrices(a, b);
     }
 
     if (preference === "closer") {
@@ -68,7 +72,7 @@ function rankCandidates(
     const aDiscount = a.discount_amount ?? 0;
     const bDiscount = b.discount_amount ?? 0;
 
-    return bTagMatch - aTagMatch || bDiscount - aDiscount || a.price - b.price;
+    return bTagMatch - aTagMatch || bDiscount - aDiscount || comparePrices(a, b);
   });
 }
 
@@ -110,7 +114,8 @@ export async function POST(request: Request) {
       .filter((deal) => !currentDealIds.has(deal.id))
       .filter((deal) => {
         if (body.preference !== "cheaper") return true;
-        return Math.max(deal.price - (deal.discount_amount ?? 0), 0) < targetEstimate;
+        const cost = getDealCost(deal);
+        return cost != null && cost < targetEstimate;
       });
 
     const rankedDeals = rankCandidates(

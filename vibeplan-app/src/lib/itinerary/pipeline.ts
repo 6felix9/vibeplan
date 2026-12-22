@@ -6,6 +6,7 @@ import {
 } from "@/lib/itinerary/logging";
 import type { DealRepository } from "@/lib/itinerary/repository";
 import {
+  DEAL_CATEGORIES,
   ItineraryConstraintsSchema,
   ItinerarySchema,
   type Deal,
@@ -16,6 +17,7 @@ import {
 } from "@/lib/itinerary/types";
 import {
   dealToActivity,
+  getDealCost,
   withDerivedItineraryMetadata,
 } from "@/lib/itinerary/ui";
 
@@ -37,12 +39,14 @@ const AgentSearchSchema = z.object({
     .string()
     .min(1)
     .describe("What to look for, in plain words, e.g. 'omakase dinner' or 'bubble tea 1-for-1'."),
-  area: z.string().nullable().describe("Singapore area to restrict to, or null for anywhere."),
+  area: z.string().nullable().describe("One Singapore neighbourhood or mall the user named, e.g. Bugis, or null. Never 'Singapore'."),
   max_price: z.number().nullable().describe("Max price in S$ for one deal, or null."),
   categories: z
-    .array(z.string())
+    .array(z.enum(DEAL_CATEGORIES))
     .nullable()
-    .describe("Restrict to these categories (e.g. Food, Activity, Lifestyle), or null for all."),
+    .describe(
+      "Restrict to these categories, or null for all. Artsy: art and crafts. Event: festivals, shows, pop-ups. Offer and Promo are always included."
+    ),
   vibe: z.string().nullable().describe("Mood words such as 'romantic, chill', or null."),
 });
 
@@ -61,7 +65,8 @@ const AgentPlanSchema = z.object({
     .array(
       z.object({
         dealId: z.string().describe("ID of a deal returned by search_deals."),
-        time: z.string().describe("Start time, e.g. '7:00 PM'."),
+        dealTitle: z.string().describe("That deal's title, copied exactly."),
+        time: z.string().describe("Clock time to arrive, e.g. '7:00 PM'. Never a date or validity period."),
         description: z
           .string()
           .describe("One or two sentences: why this stop fits, plus pacing or travel tips."),
@@ -77,7 +82,8 @@ const AGENT_INSTRUCTIONS = `You plan short Singapore itineraries (${MIN_STOPS}-$
 
 1. Call search_deals between 1 and ${MAX_SEARCHES} times. Prefer focused searches, one per kind of stop (e.g. dinner, dessert, an activity), over one blended search. If a search returns few or no deals, search again with fewer filters.
 2. Pick ${MIN_STOPS}-${MAX_STOPS} deals that fit the request's area, budget, timing and vibe, in a sensible order with short hops and no time clashes.
-3. Return the plan. Use only deal IDs that search_deals returned. Do not restate prices, addresses or links: those are filled in from the deal records.
+3. Return the plan. Use only deal IDs that search_deals returned. Do not restate prices, addresses or links: those are filled in from the deal records. Describe only what the deal records say; never mention venues, activities or perks that are not in them.
+4. If no deal covers part of the request, say so in the summary instead of implying it is covered.
 
 constraints describes the user's request: budget (S$ total) and other fields are null when the user did not say.`;
 
@@ -118,18 +124,18 @@ function parseVibe(query: string) {
 }
 
 function parseCategories(query: string) {
-  const categoryHints: Record<string, string> = {
+  const categoryHints: Record<string, (typeof DEAL_CATEGORIES)[number]> = {
     food: "Food",
     dinner: "Food",
     cafe: "Food",
     dessert: "Food",
-    activity: "Activity",
-    game: "Activity",
-    movie: "Activity",
-    artsy: "Lifestyle",
-    gallery: "Lifestyle",
-    market: "Lifestyle",
-    lifestyle: "Lifestyle",
+    game: "Games",
+    sport: "Sports",
+    artsy: "Artsy",
+    gallery: "Artsy",
+    outdoor: "Outdoor",
+    shopping: "Shopping",
+    festival: "Event",
   };
 
   return Array.from(
@@ -172,7 +178,7 @@ function dealsToItinerary(query: string, constraints: ItineraryConstraints, deal
   }
 
   const total = selectedDeals.reduce((sum, deal) => {
-    return sum + Math.max(deal.price - (deal.discount_amount ?? 0), 0);
+    return sum + (getDealCost(deal) ?? 0);
   }, 0);
   const area = constraints.area ?? selectedDeals.map((deal) => deal.location).join(", ");
 
@@ -201,10 +207,9 @@ function dealForAgent(deal: Deal) {
     description: deal.description.slice(0, 300),
     category: deal.category,
     location: deal.location,
-    price: deal.price,
-    price_after_discount: Math.max(deal.price - (deal.discount_amount ?? 0), 0),
-    best_time: deal.best_time,
-    expiry_at: deal.expiry_at,
+    price: deal.price_text ?? "not listed",
+    price_sgd: getDealCost(deal),
+    validity: deal.best_time,
     tags: deal.tags,
   };
 }
@@ -222,13 +227,13 @@ function makeSearchDealsTool(
     description: `Search live Singapore deals by meaning plus optional filters. Returns up to ${RESULTS_PER_SEARCH} deals. Call at most ${MAX_SEARCHES} times.`,
     parameters: AgentSearchSchema,
     async execute(input) {
-      calls += 1;
-      if (calls > MAX_SEARCHES) {
-        logItineraryStep(context, "tool.search_deals.limit", { calls });
+      const call = (calls += 1);
+      if (call > MAX_SEARCHES) {
+        logItineraryStep(context, "tool.search_deals.limit", { call });
         return `Search limit of ${MAX_SEARCHES} reached. Build the plan from deals already returned.`;
       }
 
-      logItineraryStep(context, "tool.search_deals.start", { call: calls, input });
+      logItineraryStep(context, "tool.search_deals.start", { call, input });
       const deals = await repository.searchDeals(
         {
           query: input.query,
@@ -242,7 +247,7 @@ function makeSearchDealsTool(
       );
       for (const deal of deals) retrieved.set(deal.id, deal);
       logItineraryStep(context, "tool.search_deals.done", {
-        call: calls,
+        call,
         count: deals.length,
         totalRetrieved: retrieved.size,
         topDeals: summarizeDeals(deals),
@@ -257,13 +262,22 @@ function makeSearchDealsTool(
 }
 
 function planToItinerary(plan: AgentPlan, retrieved: Map<string, Deal>, context: ItineraryLogContext) {
+  // Models sometimes pair one deal's ID with another deal's text. The title says which deal
+  // the text is about, so it wins when it names a different retrieved deal.
+  const deals = Array.from(retrieved.values());
+  const activities = plan.activities.map((activity) => {
+    if (retrieved.get(activity.dealId)?.title === activity.dealTitle) return activity;
+    const named = deals.find((deal) => deal.title === activity.dealTitle);
+    return named ? { ...activity, dealId: named.id } : activity;
+  });
+
   const seen = new Set<string>();
-  const stops = plan.activities.filter((activity) => {
+  const stops = activities.filter((activity) => {
     if (!retrieved.has(activity.dealId) || seen.has(activity.dealId)) return false;
     seen.add(activity.dealId);
     return true;
   });
-  const rejectedDealIds = plan.activities
+  const rejectedDealIds = activities
     .map((activity) => activity.dealId)
     .filter((id) => !retrieved.has(id));
 

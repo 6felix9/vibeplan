@@ -2,7 +2,7 @@
 
 This directory holds the Next.js App Router frontend. It is the app half of the [VibePlan monorepo](../README.md).
 
-Users browse a discover feed of live Singapore deals (scraped by the sibling [`telegram-scraper-python/`](../telegram-scraper-python/AGENTS.md) service) and generate AI-powered activity itineraries via a RAG pipeline backed by Supabase pgvector.
+Users browse a discover feed of live Singapore deals (scraped by the sibling [`telegram-scraper-python/`](../telegram-scraper-python/AGENTS.md) service) and generate AI-powered activity itineraries via a hybrid RAG pipeline (BM25 + embeddings).
 
 ## Project structure
 
@@ -41,16 +41,17 @@ npm install
 npm run dev        # http://localhost:3000
 ```
 
-Copy `.env.example` to `.env.local` and fill in your Supabase and Mapbox credentials. Without Supabase/OpenAI credentials the app falls back to static mock data; without `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` the itinerary map shows a setup fallback.
+Copy `.env.example` to `.env.local` and fill in your Supabase and Mapbox credentials. Without `OPENAI_API_KEY`, itineraries are built in code from keyword search results; without `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` the itinerary map shows a setup fallback.
 
 ## RAG setup
 
-Run `rag_migration.sql` in the Supabase SQL Editor, then backfill embeddings for existing rows:
+Itinerary search runs over `src/data/deals.json` and needs no database. After changing that file, refresh the embeddings (needs `OPENAI_API_KEY` in `.env.local`):
 
 ```bash
-cd ../telegram-scraper-python
-python scrape_to_supabase.py backfill-embeddings
+npm run embed:deals
 ```
+
+See [How the hybrid RAG works](../README.md#how-the-hybrid-rag-works).
 
 ## Commands
 

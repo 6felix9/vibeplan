@@ -18,7 +18,18 @@ export function parseActivityPrice(price?: string | null) {
 }
 
 export function getActivityEstimate(activity: ItineraryActivity) {
-  return activity.estimated_price ?? parseActivityPrice(activity.price);
+  if (activity.estimated_price != null) return activity.estimated_price;
+  // Deal stops without an estimate have no stated amount; "50% off" must not become S$50.
+  return activity.source_deal_id ? 0 : parseActivityPrice(activity.price);
+}
+
+function hasUnknownPrice(activity: ItineraryActivity) {
+  return activity.estimated_price == null && Boolean(activity.source_deal_id);
+}
+
+/** What the deal costs after any discount, or null when no amount is stated. */
+export function getDealCost(deal: Deal) {
+  return deal.price == null ? null : Math.max(deal.price - (deal.discount_amount ?? 0), 0);
 }
 
 export function getBudgetTotals(itinerary: Itinerary, budget?: number | null) {
@@ -35,16 +46,17 @@ export function getBudgetTotals(itinerary: Itinerary, budget?: number | null) {
     };
   });
 
-  const total = activities.reduce((sum, item) => sum + item.estimated, 0);
-  const originalTotal = activities.reduce((sum, item) => sum + item.original, 0);
-  const savings = activities.reduce((sum, item) => sum + item.savings, 0);
+  const cents = (value: number) => Math.round(value * 100) / 100;
+  const total = cents(activities.reduce((sum, item) => sum + item.estimated, 0));
+  const originalTotal = cents(activities.reduce((sum, item) => sum + item.original, 0));
+  const savings = cents(activities.reduce((sum, item) => sum + item.savings, 0));
 
   return {
     activities,
     total,
     originalTotal,
     savings,
-    remaining: typeof budget === "number" ? budget - total : null,
+    remaining: typeof budget === "number" ? cents(budget - total) : null,
   };
 }
 
@@ -66,7 +78,9 @@ export function buildMatchSignals(
 
   return {
     budgetFit:
-      typeof constraints?.budget === "number" && totals.total <= constraints.budget
+      typeof constraints?.budget === "number" &&
+      totals.total <= constraints.budget &&
+      !itinerary.activities.some(hasUnknownPrice)
         ? "Under budget"
         : typeof constraints?.budget === "number"
           ? "Budget-aware"
@@ -82,12 +96,14 @@ export function buildMatchSignals(
 }
 
 export function buildPrice(deal: Deal) {
-  if (!deal.discount_amount) return `S$${deal.price}`;
-  return `S$${Math.max(deal.price - deal.discount_amount, 0)} after promo`;
+  if (deal.price_text) return deal.price_text;
+  const cost = getDealCost(deal);
+  if (cost == null) return "Price not listed";
+  return deal.discount_amount ? `S$${cost} after promo` : `S$${cost}`;
 }
 
 export function dealToActivity(deal: Deal, id: number, time?: string): ItineraryActivity {
-  const estimated = Math.max(deal.price - (deal.discount_amount ?? 0), 0);
+  const estimated = getDealCost(deal) ?? undefined;
 
   return {
     id,
@@ -97,10 +113,10 @@ export function dealToActivity(deal: Deal, id: number, time?: string): Itinerary
     location: deal.location,
     price: buildPrice(deal),
     estimated_price: estimated,
-    original_price: deal.price,
+    original_price: deal.price ?? undefined,
     savings: deal.discount_amount ?? 0,
     discount: deal.discount_amount ? `Save S$${deal.discount_amount}` : undefined,
-    source_link: deal.source_url,
+    source_link: deal.source_url ?? undefined,
     source_type: "web",
     source_deal_id: deal.id,
     category: deal.category,
@@ -116,12 +132,15 @@ export function withDerivedItineraryMetadata(
   constraints?: Partial<ItineraryConstraints> | null
 ): Itinerary {
   const totals = getBudgetTotals(itinerary, constraints?.budget);
+  const unpriced = itinerary.activities.filter(hasUnknownPrice).length;
 
   return {
     ...itinerary,
     summary: {
       ...itinerary.summary,
-      budget: `Around S$${totals.total} total before optional extras`,
+      budget: unpriced
+        ? `S$${totals.total} for the priced stops; ${unpriced} ${unpriced === 1 ? "stop has" : "stops have"} no fixed price`
+        : `Around S$${totals.total} total before optional extras`,
       perks:
         totals.savings > 0
           ? `Estimated S$${totals.savings} in deal savings, short hops, and budget control points`
