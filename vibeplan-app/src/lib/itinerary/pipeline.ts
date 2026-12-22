@@ -6,10 +6,10 @@ import {
 } from "@/lib/itinerary/logging";
 import type { DealRepository } from "@/lib/itinerary/repository";
 import {
-  DealSearchInputSchema,
   ItineraryConstraintsSchema,
   ItinerarySchema,
   type Deal,
+  type DealSearchInput,
   type Itinerary,
   type ItineraryApiResponse,
   type ItineraryConstraints,
@@ -19,12 +19,10 @@ import {
   withDerivedItineraryMetadata,
 } from "@/lib/itinerary/ui";
 
-const CuratedPlanSchema = z.object({
-  title: z.string(),
-  rationale: z.string(),
-  selectedDealIds: z.array(z.string()).min(2).max(6),
-  notes: z.array(z.string()),
-});
+const MAX_SEARCHES = 3;
+const RESULTS_PER_SEARCH = 8;
+const MIN_STOPS = 2;
+const MAX_STOPS = 5;
 
 const ItineraryRequestSchema = z.object({
   query: z.string().trim().min(1),
@@ -32,6 +30,56 @@ const ItineraryRequestSchema = z.object({
 });
 
 type ItineraryRequest = z.infer<typeof ItineraryRequestSchema>;
+
+// Every field is required-but-nullable: strict structured outputs reject optional fields.
+const AgentSearchSchema = z.object({
+  query: z
+    .string()
+    .min(1)
+    .describe("What to look for, in plain words, e.g. 'omakase dinner' or 'bubble tea 1-for-1'."),
+  area: z.string().nullable().describe("Singapore area to restrict to, or null for anywhere."),
+  max_price: z.number().nullable().describe("Max price in S$ for one deal, or null."),
+  categories: z
+    .array(z.string())
+    .nullable()
+    .describe("Restrict to these categories (e.g. Food, Activity, Lifestyle), or null for all."),
+  vibe: z.string().nullable().describe("Mood words such as 'romantic, chill', or null."),
+});
+
+// The agent picks deals by ID and writes the words; code fills in every deal fact.
+const AgentPlanSchema = z.object({
+  constraints: ItineraryConstraintsSchema,
+  title: z.string(),
+  summary: z.object({
+    intro: z.string(),
+    description: z.string(),
+    duration: z.string(),
+    area: z.string(),
+    perks: z.string(),
+  }),
+  activities: z
+    .array(
+      z.object({
+        dealId: z.string().describe("ID of a deal returned by search_deals."),
+        time: z.string().describe("Start time, e.g. '7:00 PM'."),
+        description: z
+          .string()
+          .describe("One or two sentences: why this stop fits, plus pacing or travel tips."),
+      })
+    )
+    .min(MIN_STOPS)
+    .max(MAX_STOPS),
+});
+
+type AgentPlan = z.infer<typeof AgentPlanSchema>;
+
+const AGENT_INSTRUCTIONS = `You plan short Singapore itineraries (${MIN_STOPS}-${MAX_STOPS} stops) built only from live deals.
+
+1. Call search_deals between 1 and ${MAX_SEARCHES} times. Prefer focused searches, one per kind of stop (e.g. dinner, dessert, an activity), over one blended search. If a search returns few or no deals, search again with fewer filters.
+2. Pick ${MIN_STOPS}-${MAX_STOPS} deals that fit the request's area, budget, timing and vibe, in a sensible order with short hops and no time clashes.
+3. Return the plan. Use only deal IDs that search_deals returned. Do not restate prices, addresses or links: those are filled in from the deal records.
+
+constraints describes the user's request: budget (S$ total) and other fields are null when the user did not say.`;
 
 function getModel() {
   return process.env.OPENAI_MODEL || undefined;
@@ -104,10 +152,22 @@ export function fallbackConstraints(query: string): ItineraryConstraints {
   };
 }
 
-function dealsToItinerary(query: string, constraints: ItineraryConstraints, deals: Deal[]): Itinerary {
-  const selectedDeals = deals.length >= 2 ? deals.slice(0, 4) : [];
+function constraintsToSearch(constraints: ItineraryConstraints): DealSearchInput {
+  return {
+    query: constraints.query,
+    area: constraints.area,
+    max_price: constraints.budget,
+    categories: constraints.categories,
+    date: constraints.date,
+    vibe: constraints.vibe,
+    limit: RESULTS_PER_SEARCH,
+  };
+}
 
-  if (selectedDeals.length < 2) {
+function dealsToItinerary(query: string, constraints: ItineraryConstraints, deals: Deal[]): Itinerary {
+  const selectedDeals = deals.length >= MIN_STOPS ? deals.slice(0, 4) : [];
+
+  if (selectedDeals.length < MIN_STOPS) {
     throw new Error("Not enough live deals found to build an itinerary.");
   }
 
@@ -133,220 +193,155 @@ function dealsToItinerary(query: string, constraints: ItineraryConstraints, deal
   };
 }
 
+// What the agent sees per deal: enough to choose and order stops, nothing it should copy.
+function dealForAgent(deal: Deal) {
+  return {
+    id: deal.id,
+    title: deal.title,
+    description: deal.description.slice(0, 300),
+    category: deal.category,
+    location: deal.location,
+    price: deal.price,
+    price_after_discount: Math.max(deal.price - (deal.discount_amount ?? 0), 0),
+    best_time: deal.best_time,
+    expiry_at: deal.expiry_at,
+    tags: deal.tags,
+  };
+}
+
 function makeSearchDealsTool(
   createTool: typeof import("@openai/agents").tool,
   repository: DealRepository,
   context: ItineraryLogContext,
-  onRetrieved: (deals: Deal[]) => void
+  retrieved: Map<string, Deal>
 ) {
+  let calls = 0;
+
   return createTool({
     name: "search_deals",
-    description:
-      "Search the deals repository for itinerary candidates using semantic intent plus structured filters.",
-    parameters: DealSearchInputSchema,
+    description: `Search live Singapore deals by meaning plus optional filters. Returns up to ${RESULTS_PER_SEARCH} deals. Call at most ${MAX_SEARCHES} times.`,
+    parameters: AgentSearchSchema,
     async execute(input) {
-      logItineraryStep(context, "tool.search_deals.start", { input });
-      const deals = await repository.searchDeals(input, context.debugId);
+      calls += 1;
+      if (calls > MAX_SEARCHES) {
+        logItineraryStep(context, "tool.search_deals.limit", { calls });
+        return `Search limit of ${MAX_SEARCHES} reached. Build the plan from deals already returned.`;
+      }
+
+      logItineraryStep(context, "tool.search_deals.start", { call: calls, input });
+      const deals = await repository.searchDeals(
+        {
+          query: input.query,
+          area: input.area,
+          max_price: input.max_price,
+          categories: input.categories ?? undefined,
+          vibe: input.vibe,
+          limit: RESULTS_PER_SEARCH,
+        },
+        context.debugId
+      );
+      for (const deal of deals) retrieved.set(deal.id, deal);
       logItineraryStep(context, "tool.search_deals.done", {
+        call: calls,
         count: deals.length,
+        totalRetrieved: retrieved.size,
         topDeals: summarizeDeals(deals),
       });
-      onRetrieved(deals);
-      return deals;
+
+      if (deals.length === 0) {
+        return "No deals matched. Try again with fewer filters (drop area, price or categories) or broader words.";
+      }
+      return JSON.stringify(deals.map(dealForAgent));
     },
   });
 }
 
-async function runFormatterAgent(
-  Agent: typeof import("@openai/agents").Agent,
-  run: typeof import("@openai/agents").run,
-  baseAgentConfig: { model?: string },
-  request: ItineraryRequest,
-  constraints: ItineraryConstraints,
-  curated: z.infer<typeof CuratedPlanSchema>,
-  selectedDeals: Deal[],
-  context: ItineraryLogContext,
-  attempt: 1 | 2
-) {
-  const formatterAgent = new Agent({
-    ...baseAgentConfig,
-    name: attempt === 1 ? "Formatter Agent" : "Formatter Agent Retry",
-    instructions:
-      attempt === 1
-        ? "Format the selected deals into the exact itinerary JSON schema. Use clean time blocks, concise descriptions, source links, coordinates, and realistic Singapore-dollar budget text. Include travel-time or pacing guidance inside descriptions when useful."
-        : "Return only a valid itinerary object matching the exact output schema. Include a string title, complete summary object, and 2 to 6 activities. Use only the provided selectedDeals. Do not omit required fields.",
-    outputType: ItinerarySchema,
+function planToItinerary(plan: AgentPlan, retrieved: Map<string, Deal>, context: ItineraryLogContext) {
+  const seen = new Set<string>();
+  const stops = plan.activities.filter((activity) => {
+    if (!retrieved.has(activity.dealId) || seen.has(activity.dealId)) return false;
+    seen.add(activity.dealId);
+    return true;
+  });
+  const rejectedDealIds = plan.activities
+    .map((activity) => activity.dealId)
+    .filter((id) => !retrieved.has(id));
+
+  logItineraryStep(context, "agent.plan_checked", {
+    requested: plan.activities.map((activity) => activity.dealId),
+    kept: stops.map((stop) => stop.dealId),
+    rejectedDealIds,
   });
 
-  logItineraryStep(context, `formatter.attempt_${attempt}.start`, {
-    selectedDealCount: selectedDeals.length,
-    selectedDeals: summarizeDeals(selectedDeals),
-  });
+  if (stops.length < MIN_STOPS) return null;
 
-  const formatterResult = await run(
-    formatterAgent,
-    JSON.stringify({
-      userQuery: request.query,
-      constraints,
-      curated,
-      selectedDeals,
-    }),
-    {
-      maxTurns: 3,
-    }
-  );
-
-  const parsed = ItinerarySchema.parse(formatterResult.finalOutput);
-  logItineraryStep(context, `formatter.attempt_${attempt}.done`, {
-    title: parsed.title,
-    activityCount: parsed.activities.length,
-  });
-
-  return parsed;
+  return {
+    title: plan.title,
+    summary: {
+      ...plan.summary,
+      // Replaced by withDerivedItineraryMetadata from the real deal prices.
+      budget: "",
+    },
+    activities: stops.map((stop, index) => ({
+      ...dealToActivity(retrieved.get(stop.dealId)!, index + 1, stop.time),
+      description: stop.description,
+    })),
+  } satisfies Itinerary;
 }
 
-async function runOpenAiPipeline(
+async function runAgentPipeline(
   request: ItineraryRequest,
   repository: DealRepository
 ): Promise<ItineraryApiResponse> {
   const { Agent, run, tool } = await import("@openai/agents");
   const context = { debugId: createDebugId() };
-  let retrievedDeals: Deal[] = [];
+  const retrieved = new Map<string, Deal>();
   const model = getModel();
-  const baseAgentConfig = model ? { model } : {};
+
   logItineraryStep(context, "pipeline.start", {
     query: request.query,
     model: model ?? "sdk default",
     repositoryMode: repository.mode,
   });
-  const searchDealsTool = makeSearchDealsTool(tool, repository, context, (deals) => {
-    retrievedDeals = deals;
+
+  const agent = new Agent({
+    ...(model ? { model } : {}),
+    name: "Itinerary Agent",
+    instructions: AGENT_INSTRUCTIONS,
+    tools: [makeSearchDealsTool(tool, repository, context, retrieved)],
+    outputType: AgentPlanSchema,
   });
 
-  const plannerAgent = new Agent({
-    ...baseAgentConfig,
-    name: "Planner Agent",
-    instructions:
-      "Parse the user's itinerary request into constraints. You must call search_deals once with the best retrieval filters before producing your final constraints. Use null when a constraint is unknown.",
-    tools: [searchDealsTool],
-    outputType: ItineraryConstraintsSchema,
-  });
+  let constraints = fallbackConstraints(request.query);
+  let itinerary: Itinerary | null = null;
 
-  logItineraryStep(context, "planner.start");
-  const plannerResult = await run(plannerAgent, request.query, {
-    maxTurns: 4,
-  });
-  const constraints = ItineraryConstraintsSchema.parse(
-    plannerResult.finalOutput ?? fallbackConstraints(request.query)
-  );
-  logItineraryStep(context, "planner.done", { constraints });
-
-  if (retrievedDeals.length === 0) {
-    logItineraryStep(context, "retrieval.manual_after_planner", {
-      reason: "planner did not return tool results",
-    });
-    retrievedDeals = await repository.searchDeals({
-      query: constraints.query || request.query,
-      area: constraints.area,
-      max_price: constraints.budget,
-      categories: constraints.categories,
-      date: constraints.date,
-      vibe: constraints.vibe,
-      limit: 8,
-    }, context.debugId);
-  }
-
-  if (retrievedDeals.length < 2) {
-    logItineraryStep(context, "retrieval.relaxed_retry", {
-      previousCount: retrievedDeals.length,
-    });
-    retrievedDeals = await repository.searchDeals({
-      query: request.query,
-      limit: 8,
-    }, context.debugId);
-  }
-
-  if (retrievedDeals.length < 2) {
-    throw new Error("Not enough live deals found to build an itinerary.");
-  }
-
-  const curationAgent = new Agent({
-    ...baseAgentConfig,
-    name: "Curation Agent",
-    instructions:
-      "Rank the candidate deals for the requested itinerary. Select 2 to 5 deal IDs that fit the area, budget, timing, and vibe. Avoid time conflicts and keep the route coherent.",
-    outputType: CuratedPlanSchema,
-  });
-  logItineraryStep(context, "curation.start", {
-    candidateCount: retrievedDeals.length,
-    candidates: summarizeDeals(retrievedDeals),
-  });
-  const curationResult = await run(
-    curationAgent,
-    JSON.stringify({
-      userQuery: request.query,
-      constraints,
-      candidates: retrievedDeals,
-    }),
-    {
-      maxTurns: 3,
-    }
-  );
-  const curated = CuratedPlanSchema.parse(curationResult.finalOutput);
-  const selectedDealsFromCuration = curated.selectedDealIds
-    .map((id) => retrievedDeals.find((deal) => deal.id === id))
-    .filter((deal): deal is Deal => Boolean(deal));
-  const invalidSelectedDealIds = curated.selectedDealIds.filter(
-    (id) => !retrievedDeals.some((deal) => deal.id === id)
-  );
-  const selectedDeals =
-    selectedDealsFromCuration.length >= 2
-      ? selectedDealsFromCuration
-      : retrievedDeals.slice(0, 4);
-  logItineraryStep(context, "curation.done", {
-    selectedDealIds: curated.selectedDealIds,
-    validSelectedDealIds: selectedDealsFromCuration.map((deal) => deal.id),
-    invalidSelectedDealIds,
-    fallbackToTopDeals: selectedDealsFromCuration.length < 2,
-  });
-
-  let itinerary: Itinerary;
   try {
-    itinerary = await runFormatterAgent(
-      Agent,
-      run,
-      baseAgentConfig,
-      request,
-      constraints,
-      curated,
-      selectedDeals,
-      context,
-      1
-    );
+    // Up to MAX_SEARCHES tool turns plus the final answer, with one turn of slack.
+    const result = await run(agent, request.query, { maxTurns: MAX_SEARCHES + 2 });
+    const plan = AgentPlanSchema.parse(result.finalOutput);
+    constraints = { ...plan.constraints, query: plan.constraints.query || request.query };
+    itinerary = planToItinerary(plan, retrieved, context);
   } catch (error) {
-    logItineraryStep(context, "formatter.attempt_1.error", {
+    logItineraryStep(context, "agent.error", {
       message: error instanceof Error ? error.message : String(error),
     });
+  }
 
-    try {
-      itinerary = await runFormatterAgent(
-        Agent,
-        run,
-        baseAgentConfig,
-        request,
-        constraints,
-        curated,
-        selectedDeals,
-        context,
-        2
-      );
-    } catch (retryError) {
-      logItineraryStep(context, "formatter.attempt_2.error", {
-        message: retryError instanceof Error ? retryError.message : String(retryError),
-        fallback: "deterministic_live_deals",
-      });
-      itinerary = dealsToItinerary(request.query, constraints, selectedDeals);
+  if (!itinerary) {
+    // The agent failed or picked too few real deals: build the plan in code from what was found.
+    let deals = Array.from(retrieved.values());
+    if (deals.length < MIN_STOPS) {
+      logItineraryStep(context, "fallback.search", { retrievedCount: deals.length });
+      deals = await repository.searchDeals(constraintsToSearch(constraints), context.debugId);
     }
+    if (deals.length < MIN_STOPS) {
+      deals = await repository.searchDeals(
+        { query: request.query, limit: RESULTS_PER_SEARCH },
+        context.debugId
+      );
+    }
+    logItineraryStep(context, "fallback.deterministic", { candidateCount: deals.length });
+    itinerary = dealsToItinerary(request.query, constraints, deals);
   }
 
   logItineraryStep(context, "pipeline.done", {
@@ -355,10 +350,7 @@ async function runOpenAiPipeline(
   });
 
   return {
-    itinerary: withDerivedItineraryMetadata(
-      ItinerarySchema.parse(itinerary),
-      constraints
-    ),
+    itinerary: withDerivedItineraryMetadata(ItinerarySchema.parse(itinerary), constraints),
     constraints,
     retrievalMode: repository.mode,
   };
@@ -369,18 +361,10 @@ export async function generateItinerary(
   repository: DealRepository
 ): Promise<ItineraryApiResponse> {
   const request = ItineraryRequestSchema.parse(rawRequest);
-  const constraints = fallbackConstraints(request.query);
 
   if (!process.env.OPENAI_API_KEY) {
-    const deals = await repository.searchDeals({
-      query: request.query,
-      area: constraints.area,
-      max_price: constraints.budget,
-      categories: constraints.categories,
-      date: constraints.date,
-      vibe: constraints.vibe,
-      limit: 8,
-    });
+    const constraints = fallbackConstraints(request.query);
+    const deals = await repository.searchDeals(constraintsToSearch(constraints));
 
     return {
       itinerary: withDerivedItineraryMetadata(
@@ -392,5 +376,5 @@ export async function generateItinerary(
     };
   }
 
-  return runOpenAiPipeline(request, repository);
+  return runAgentPipeline(request, repository);
 }

@@ -56,25 +56,20 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
          │
          ▼
   ┌─────────────────────────────────────────────────┐
-  │  Planner Agent                                  │
-  │  · parses query into constraints                │
-  │    (area, budget, vibe, categories)             │
-  │  · calls search_deals tool                      │
+  │  Itinerary Agent (single agent)                 │
+  │  · calls search_deals 1–3 times, one focused    │
+  │    search per kind of stop                      │
   │    → semantic search over pgvector embeddings   │
+  │  · picks 2–5 deals by area, budget, timing      │
+  │  · returns constraints, deal IDs, times, copy   │
   └───────────────────┬─────────────────────────────┘
-                      │  candidate deals
+                      │  deal IDs + wording
                       ▼
   ┌─────────────────────────────────────────────────┐
-  │  Curation Agent                                 │
-  │  · ranks candidates                             │
-  │  · selects 2–5 deals by area, budget, timing    │
-  └───────────────────┬─────────────────────────────┘
-                      │  shortlisted deals
-                      ▼
-  ┌─────────────────────────────────────────────────┐
-  │  Formatter Agent                                │
-  │  · builds time-blocked itinerary                │
-  │  · adds travel cues and budget totals           │
+  │  Code                                           │
+  │  · fills price, link, coordinates from deals    │
+  │  · rejects IDs the agent never retrieved        │
+  │  · adds budget totals                           │
   │  · falls back to deterministic build if needed  │
   └───────────────────┬─────────────────────────────┘
                       │

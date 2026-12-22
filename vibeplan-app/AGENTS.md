@@ -2,7 +2,7 @@
 
 ## Scope & Target
 - Reads deals that `telegram-scraper-python/` writes to Supabase and turns a free-text request into a short Singapore itinerary of 2–5 stops. The app never writes deals itself.
-- An itinerary must always come back. If the formatter agent fails, the app builds one with fixed code instead, and it uses mock data when Supabase or OpenAI credentials are missing.
+- An itinerary must always come back. A single agent searches 1–3 times and returns deal IDs plus wording; code fills in every deal fact (price, link, coordinates) and rejects IDs it never retrieved. If the agent fails, the app builds one with fixed code instead, and it uses mock data when Supabase or OpenAI credentials are missing.
 
 ## Architecture Decisions
 - The deals list is cached with the `"deals"` tag for 1h. The scraper busts it by POSTing to `/api/revalidate` (`Authorization: Bearer $REVALIDATE_SECRET`), so don't remove or rename that tag.
