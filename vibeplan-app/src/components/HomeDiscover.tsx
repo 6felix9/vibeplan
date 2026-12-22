@@ -194,10 +194,15 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
       const res = await fetch(
         `/api/deals?offset=${allActivities?.length ?? 0}&limit=${LOAD_MORE_BATCH}`
       );
+      if (!res.ok) throw new Error(`Loading more deals failed: ${res.status}`);
       const { deals, hasMore: more } = await res.json();
       setAllActivities((prev) => [...(prev ?? []), ...deals]);
       setHasMore(more);
       setVisibleCount((c) => c + LOAD_MORE_BATCH);
+    } catch (error) {
+      // Stop here, or the scroll observer would retry without end.
+      console.error(error);
+      setHasMore(false);
     } finally {
       setIsFetching(false);
     }

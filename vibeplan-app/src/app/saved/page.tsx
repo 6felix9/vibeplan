@@ -28,7 +28,7 @@ import { useSavedActivities } from "@/lib/hooks/useSavedActivities";
 
 export default function SavedPage() {
   const router = useRouter();
-  const { savedActivities, isLoading, toggleSaved } = useSavedActivities();
+  const { savedActivities, isLoading, error, toggleSaved } = useSavedActivities();
 
   const planAroundActivity = (activity: (typeof savedActivities)[number]) => {
     router.push(buildActivityLoadingHref(buildPlanAroundQuery(activity)));
@@ -53,13 +53,19 @@ export default function SavedPage() {
             </div>
             {isLoading ? (
               <Skeleton className="h-4 w-52" />
-            ) : (
+            ) : error && savedActivities.length === 0 ? null : (
               <p className="max-w-sm text-sm leading-6 text-muted-foreground">
                 {savedActivities.length} saved pick
                 {savedActivities.length === 1 ? "" : "s"} from Discover.
               </p>
             )}
           </div>
+
+          {error && (
+            <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {error}
+            </div>
+          )}
 
           {isLoading ? (
             <SavedActivitiesSkeleton />
@@ -81,6 +87,11 @@ export default function SavedPage() {
                     <Badge className="absolute left-3 top-3 bg-[#d72d2d] text-white">
                       {activity.category}
                     </Badge>
+                    {activity.expired && (
+                      <Badge className="absolute bottom-3 left-3 bg-white/92 text-[#d72d2d]">
+                        Expired
+                      </Badge>
+                    )}
                     <button
                       type="button"
                       aria-label={`Unsave ${activity.title}`}
@@ -154,7 +165,7 @@ export default function SavedPage() {
                 </article>
               ))}
             </div>
-          ) : (
+          ) : error ? null : (
             <div className="flex min-h-[420px] flex-col items-center justify-center rounded-lg border border-dashed border-red-200 bg-[#fffdf8] px-6 text-center">
               <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-red-50 text-[#d72d2d]">
                 <Search className="h-7 w-7" />

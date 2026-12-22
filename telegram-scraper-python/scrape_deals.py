@@ -1,0 +1,726 @@
+import asyncio
+import logging
+import os
+import re
+import sys
+import time
+import requests
+import psycopg
+from datetime import date, datetime, timedelta, timezone
+from telethon import TelegramClient
+from telethon.tl.functions.messages import ImportChatInviteRequest
+from telethon.errors import FloodWaitError, UserAlreadyParticipantError
+from dotenv import load_dotenv
+from openai import (
+    APIConnectionError,
+    BadRequestError,
+    InternalServerError,
+    OpenAI,
+    OpenAIError,
+    RateLimitError,
+)
+from psycopg.rows import dict_row
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from pydantic import BaseModel, Field
+
+# Load environment variables
+load_dotenv()
+
+# Telethon waits out short flood waits by itself and only reports them at INFO level.
+logging.basicConfig(format="%(name)s: %(message)s")
+logging.getLogger("telethon.client.users").setLevel(logging.INFO)
+
+API_ID_RAW = os.getenv('TELEGRAM_API_ID')
+API_HASH = os.getenv('TELEGRAM_API_HASH')
+SESSION_NAME = 'scraper_session'
+
+DATABASE_URL = os.getenv('DATABASE_URL')
+
+OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
+OPENAI_MODEL = "gpt-4.1-mini"
+
+# The app embeds search queries with the same model, so change both together.
+SOCLAAS_API_KEY = os.getenv('SOCLAAS_API_KEY')
+SOCLAAS_BASE_URL = os.getenv('SOCLAAS_BASE_URL') or "https://soclaas-api.comp.nus.edu.sg/v1"
+EMBEDDING_MODEL = "bge-m3"
+EMBEDDING_DIMENSIONS = 1024
+EMBEDDING_BATCH_SIZE = 32
+
+SINGAPORE = timezone(timedelta(hours=8))
+FIRST_RUN_LIMIT = 35       # posts read from a channel with no rows yet
+MAX_POSTS_PER_RUN = 200    # per channel
+CHUNK_SIZE = 5             # posts sent to OpenAI at the same time
+STUCK_AFTER = timedelta(days=7)
+MAX_POST_AGE = timedelta(days=45)  # older posts are mostly expired deals, so catching up skips them
+
+ALLOWED_CATEGORIES = {
+    "Artsy",
+    "Event",
+    "Food",
+    "Sports",
+    "Shopping",
+    "Offer",
+    "Outdoor",
+    "Games",
+    "Culture",
+    "Promo",
+}
+PLACEHOLDER_TITLES = {"", "featured deal", "untitled", "not applicable", "n/a", "none"}
+DEAL_COLUMNS = [
+    "id",
+    "title",
+    "category",
+    "description",
+    "image_url",
+    "price",
+    "time_info",
+    "location",
+    "discount",
+    "vibe",
+    "tags",
+    "source_link",
+    "channel_name",
+    "message_id",
+    "posted_at",
+    "expires_on",
+    "lat",
+    "lng",
+    "embedding_model",
+    "embedding",
+]
+
+
+class DealExtraction(BaseModel):
+    title: str = Field(description="Short, catchy name of the deal or activity, max 45 characters. Empty string if the post is not an actionable deal")
+    category: str = Field(description="One of: Artsy, Event, Food, Sports, Shopping, Offer, Outdoor, Games, Culture, Promo")
+    description: str = Field(description="Engaging summary of the deal in 1-2 sentences")
+    price: str = Field(description="Price information. Use 'Free' if the deal is free. Use '1-for-1' if it is a buy-one-get-one deal. Use the dollar amount (e.g. '$18 entry', '$12-$22', '$28 per pax') if stated. Use 'Not Applicable' if the post is not an actionable deal (e.g. a guide, roundup, event listing with no offer, or general content). Return empty string only if a price genuinely exists but cannot be determined.")
+    time_info: str = Field(description="Validity or timing, such as 'Daily, lunch onward', 'Valid till 31 May', or 'Fri, 8:30 PM'")
+    last_valid_date: str = Field(description="Last day the deal can be used, as YYYY-MM-DD. Empty string if the post gives no end date")
+    location: str = Field(description="Location name, such as 'Bugis', 'Multiple locations', or 'Tiong Bahru Studio'")
+    discount: str = Field(description="Discount details, if any")
+    vibe: str = Field(description="3-4 words describing the vibe")
+    tags: list[str] = Field(description="2-3 short tags")
+
+# Validate required variables
+if not API_ID_RAW or not API_HASH:
+    print("Error: Please set TELEGRAM_API_ID and TELEGRAM_API_HASH in your .env file.")
+    sys.exit(1)
+
+try:
+    API_ID = int(API_ID_RAW)
+except ValueError:
+    print("Error: TELEGRAM_API_ID must be an integer.")
+    sys.exit(1)
+
+if not DATABASE_URL:
+    print("Error: Please set DATABASE_URL in your .env file.")
+    sys.exit(1)
+
+# max_retries=0 because the retry decorator below does the retrying.
+openai_client = OpenAI(api_key=OPENAI_API_KEY, timeout=60, max_retries=0) if OPENAI_API_KEY else None
+embedding_client = (
+    OpenAI(api_key=SOCLAAS_API_KEY, base_url=SOCLAAS_BASE_URL, timeout=60, max_retries=0)
+    if SOCLAAS_API_KEY
+    else None
+)
+
+
+def retry_on(*errors):
+    return retry(
+        retry=retry_if_exception_type(errors),
+        wait=wait_exponential(multiplier=2, max=30),
+        stop=stop_after_attempt(4),
+        reraise=True,
+    )
+
+
+TEMPORARY_API_ERRORS = (APIConnectionError, RateLimitError, InternalServerError)
+
+# Target channels list (public usernames and invite links)
+TARGET_CHANNELS = [
+    "nusfoodies",
+    "ThisCounted",
+    "https://t.me/+K0Cj1uIDRDtjM2U1",
+    "https://t.me/joinchat/TxqQuSdtT1fWlFFt",
+    "goodlobang",
+    "confirmgood"
+]
+
+
+# Each database call opens its own short connection. Neon can suspend while the models
+# are working, and a connection must not be shared between threads.
+def connect():
+    return psycopg.connect(
+        DATABASE_URL,
+        prepare_threshold=None,  # DATABASE_URL goes through PgBouncer
+        connect_timeout=15,
+        row_factory=dict_row,
+    )
+
+
+@retry_on(psycopg.OperationalError)
+def fetch_rows(sql: str, params: tuple = ()) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+@retry_on(psycopg.OperationalError)
+def write_rows(sql: str, rows: list) -> int:
+    """Runs the statement for every row in one transaction and returns the number of rows changed."""
+    if not rows:
+        return 0
+    with connect() as conn, conn.cursor() as cur:
+        cur.executemany(sql, rows)
+        return cur.rowcount
+
+
+def newest_message_id(channel_name: str) -> int | None:
+    rows = fetch_rows("select max(message_id) as newest from deals where channel_name = %s", (channel_name,))
+    return rows[0]["newest"]
+
+
+def known_deal_ids(ids: list[str]) -> set[str]:
+    return {row["id"] for row in fetch_rows("select id from deals where id = any(%s)", (ids,))}
+
+
+def insert_deals(deals: list[dict]) -> int:
+    columns = ", ".join(DEAL_COLUMNS)
+    values = ", ".join(f"%({column})s" for column in DEAL_COLUMNS)
+    return write_rows(f"insert into deals ({columns}) values ({values}) on conflict (id) do nothing", deals)
+
+
+def clean_text(value: str) -> str:
+    # Postgres text cannot hold NUL characters or lone surrogates.
+    return value.replace("\x00", "").encode("utf-8", "ignore").decode().strip()
+
+
+def normalize_deal(extraction: DealExtraction) -> dict:
+    deal = {
+        key: clean_text(value) if isinstance(value, str) else value
+        for key, value in extraction.model_dump().items()
+    }
+    deal["title"] = deal["title"][:45].strip()
+    if deal["category"] not in ALLOWED_CATEGORIES:
+        deal["category"] = "Offer"
+    deal["tags"] = [tag for tag in (clean_text(tag).lower() for tag in deal["tags"]) if tag][:3]
+    if not deal["tags"]:
+        deal["tags"] = [deal["category"].lower(), "promo"]
+    return deal
+
+
+def is_actionable(deal: dict) -> bool:
+    return deal["price"].lower() != "not applicable" and deal["title"].lower() not in PLACEHOLDER_TITLES
+
+
+LIMITED_STOCK = re.compile(r"while (stocks?|supplies|supply) lasts?|limited (stocks?|quantit)", re.IGNORECASE)
+
+
+def expiry_date(last_valid_date: str, posted_on: date, text: str) -> date:
+    """The stated last day, or a guess counted from the post date when there is none we can use."""
+    try:
+        stated = date.fromisoformat(last_valid_date)
+        if stated >= posted_on:
+            return stated
+    except ValueError:
+        pass
+    return posted_on + timedelta(days=14 if LIMITED_STOCK.search(text) else 30)
+
+
+def clean_location_for_search(location: str) -> str:
+    """Cleans up units, parentheses, and spelling of location names for search optimization."""
+    # 1. Remove parenthetical descriptions like (Beside Waa Cow!), (Opp MRT)
+    text = re.sub(r'\(.*?\)', '', location)
+
+    # 2. Remove unit numbers like #01-06, #B1-23/24, #02-12A
+    text = re.sub(r'#\s*[a-zA-Z0-9_-]+(?:\s*/\s*[a-zA-Z0-9_-]+)*', '', text)
+
+    # 3. Remove unit numbers without # prefix like 04-24, B1-44C, L61-62, 01-114
+    text = re.sub(r'\b[A-Z]?\d{1,2}-\d{2,3}[A-Z]?\b', '', text)
+
+    # 4. Remove floor references like "Level 2", "L3", "L2-01"
+    text = re.sub(r'(?i)\b(?:level|lvl|floor)\s*\d+\b', '', text)
+
+    # 5. Replace common spelling variations (like "center" -> "centre")
+    text = re.sub(r'(?i)\bcenter\b', 'centre', text)
+
+    # 6. Remove excess spaces and trailing commas/pipes
+    text = re.sub(r'\s+', ' ', text).strip().strip(',').strip()
+
+    return text
+
+
+NUS_KEYWORDS = ['nus ', 'utown', 'u-town', 'com 2', 'com2', 'clb', 'central library',
+                'pgp', 'yusof ishak', 'kent ridge', 'bukit timah campus', 'md11',
+                'techno edge', 'flavours', 'the ridge', 'lt27', 'university hall']
+
+def _is_nus_location(location: str) -> bool:
+    lower = location.lower()
+    return any(k in lower for k in NUS_KEYWORDS)
+
+
+class OneMapClient:
+    def __init__(self):
+        self.email = os.getenv("ONEMAP_API_EMAIL")
+        self.password = os.getenv("ONEMAP_API_PASSWORD")
+        self.token = None
+        self.token_expiry = 0  # Unix timestamp
+
+    def get_token(self) -> str | None:
+        """Retrieves a cached token or requests a new one if expired."""
+        now = time.time()
+        
+        # If token exists and has at least 12 hours left (out of 72 hours), reuse it
+        if self.token and now < (self.token_expiry - 43200):
+            return self.token
+
+        if not self.email or not self.password:
+            print("Warning: ONEMAP_API_EMAIL or ONEMAP_API_PASSWORD environment variables not set.")
+            return None
+
+        try:
+            url = "https://www.onemap.gov.sg/api/auth/post/getToken"
+            response = requests.post(url, json={
+                "email": self.email,
+                "password": self.password
+            }, timeout=10)
+            
+            if response.status_code == 200:
+                data = response.json()
+                self.token = data.get("access_token")
+                # Set expiry timestamp (3 days = 259,200 seconds)
+                self.token_expiry = now + 259200
+                print("OneMap access token successfully generated/refreshed.")
+                return self.token
+            else:
+                print(f"Failed to fetch OneMap token: {response.status_code} {response.text}")
+        except Exception as e:
+            print(f"Error authenticating with OneMap: {e}")
+        
+        return None
+
+    def _query(self, token: str, search_val: str) -> dict | None:
+        """Single OneMap search query; returns first result or None."""
+        try:
+            response = requests.get(
+                "https://www.onemap.gov.sg/api/common/elastic/search",
+                params={"searchVal": search_val, "returnGeom": "Y", "getAddrDetails": "N"},
+                headers={"Authorization": token},
+                timeout=10,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("found", 0) > 0:
+                    return data["results"][0]
+            elif response.status_code == 401:
+                return "401"
+        except Exception as e:
+            print(f"OneMap search API request failed: {e}")
+        return None
+
+    def search_location(self, location_name: str, _retry: bool = False) -> dict | None:
+        """Queries the OneMap search endpoint using the access token."""
+        token = self.get_token()
+        if not token or not location_name:
+            return None
+
+        cleaned_name = clean_location_for_search(location_name)
+        if not cleaned_name:
+            return None
+
+        result = self._query(token, cleaned_name)
+
+        if result == "401":
+            if _retry:
+                return None
+            print("OneMap token unauthorized (401). Retrying with a fresh token...")
+            self.token = None
+            self.token_expiry = 0
+            return self.search_location(location_name, _retry=True)
+
+        if result:
+            return result
+
+        # Full string returned nothing — try each segment split by common delimiters
+        segments = re.split(r'[,|;&]|\s+-\s+|\s+and\s+', cleaned_name)
+        for segment in segments:
+            segment = segment.strip().strip(',').strip()
+            if len(segment) < 3:
+                continue
+            seg_result = self._query(token, segment)
+            if seg_result and seg_result != "401":
+                return seg_result
+
+        return None
+
+# Instantiate OneMap client globally
+onemap_client = OneMapClient()
+
+
+def estimate_coordinates(location: str | None) -> tuple[float | None, float | None]:
+    if not location:
+        return None, None
+
+    # 1. NUS campus shorthand — OneMap doesn't index internal campus names
+    if _is_nus_location(location):
+        return 1.2976, 103.7767
+
+    # 2. Attempt geocoding using OneMap API
+    result = onemap_client.search_location(location)
+    if result:
+        try:
+            lat = float(result["LATITUDE"])
+            lng = float(result["LONGITUDE"])
+            return lat, lng
+        except (ValueError, KeyError, TypeError):
+            pass
+
+    # 3. Fallback: Keyword lookup
+    text = location.lower()
+    known_locations = [
+        ("orchard", 1.3048, 103.8318),
+        ("somerset", 1.3003, 103.8377),
+        ("bugis", 1.2992, 103.8556),
+        ("tiong bahru", 1.2846, 103.8326),
+        ("chinatown", 1.2836, 103.8439),
+        ("marina bay", 1.2834, 103.8607),
+        ("dhoby ghaut", 1.2989, 103.8466),
+        ("haji lane", 1.3009, 103.8593),
+        ("joo chiat", 1.3148, 103.9003),
+        ("civic district", 1.2905, 103.8515),
+    ]
+
+    for hint, lat, lng in known_locations:
+        if hint in text:
+            return lat, lng
+
+    return None, None
+
+
+
+def build_embedding_text(deal: dict) -> str:
+    # Same fields as embeddingText in vibeplan-app/scripts/embed-deals.mjs.
+    def field(key: str, default: str = "") -> str:
+        value = deal.get(key)
+        return default if value is None else value
+
+    return "\n".join(
+        [
+            field("title"),
+            field("description"),
+            f"Category: {field('category')}",
+            f"Location: {field('location', 'Singapore')}",
+            f"Price: {field('price')}",
+            f"Discount: {field('discount')}",
+            f"Vibe: {field('vibe')}",
+            f"Tags: {', '.join(deal.get('tags') or [])}",
+        ]
+    )
+
+
+@retry_on(*TEMPORARY_API_ERRORS)
+def request_embeddings(texts: list[str]) -> list[list[float]]:
+    response = embedding_client.embeddings.create(model=EMBEDDING_MODEL, input=texts, encoding_format="float")
+    vectors = [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
+    if len(vectors) != len(texts) or any(len(vector) != EMBEDDING_DIMENSIONS for vector in vectors):
+        raise ValueError("unexpected number or size of embeddings")
+    return vectors
+
+
+def add_embeddings(deals: list[dict]) -> bool:
+    """Sets embedding and embedding_model on each deal. On failure both stay null, for backfill-embeddings."""
+    for deal in deals:
+        deal["embedding"] = deal["embedding_model"] = None
+    if not deals:
+        return True
+    if not embedding_client:
+        print("  ⚠️ SOCLAAS_API_KEY is not set. Deals have no embedding.")
+        return False
+    try:
+        vectors = request_embeddings([build_embedding_text(deal) for deal in deals])
+    except (OpenAIError, ValueError) as e:
+        print(f"  ⚠️ Embedding failed. Deals have no embedding. Error: {e}")
+        return False
+    for deal, vector in zip(deals, vectors):
+        deal["embedding"] = str(vector)  # "[0.1, 0.2]" is also how pgvector writes a vector
+        deal["embedding_model"] = EMBEDDING_MODEL
+    return True
+
+
+INSTRUCTIONS = """
+You are an AI assistant that extracts details of deals, promos, activities, and food offers from Singapore Telegram channel posts.
+Analyze the Telegram message and return structured data for the deal.
+
+Use the schema descriptions exactly. If a field is not present in the message, return an empty string for that field. Return 2-3 short tags.
+
+For the price field specifically:
+- "Free" → if the deal/event is free
+- "1-for-1" → if it is a buy-one-get-one or 1-for-1 promotion
+- Dollar amount → if the price is stated (e.g. "$12", "$8-$15", "$28 per pax")
+- "Not Applicable" → if the post is a guide, roundup, listicle, general content, or event with no specific offer
+- Empty string → only if a price clearly exists but cannot be read from the message
+
+For the last_valid_date field specifically:
+- Work it out from the date the message was posted, not from today's date
+- "today only" → the posted date; "this weekend" → the Sunday of that weekend; a date range → its last day
+- If a date has no year, use the first such date on or after the posted date, which can be in the next year
+- Empty string → if the message gives no end date, such as "while stocks last" or "daily"
+"""
+
+
+# ValueError covers output that does not fit the schema, which a second try often fixes.
+@retry_on(*TEMPORARY_API_ERRORS, ValueError)
+def extract_deal_with_openai(text: str, posted_on: date) -> dict | None:
+    """Returns None if the model refuses. Raises if there is still no usable answer after the retries."""
+    response = openai_client.responses.parse(
+        model=OPENAI_MODEL,
+        instructions=INSTRUCTIONS,
+        input=f'Posted on: {posted_on:%A, %Y-%m-%d} (Singapore time)\n\nTelegram message:\n"""\n{text}\n"""',
+        text_format=DealExtraction,
+        store=False,
+    )
+    if response.output_parsed:
+        return normalize_deal(response.output_parsed)
+
+    for output in response.output:
+        for item in getattr(output, "content", None) or []:
+            if getattr(item, "type", None) == "refusal":
+                return None
+    raise ValueError("OpenAI response did not include parsed structured output.")
+
+
+def process_message(msg, channel_name: str, source_link: str) -> dict | None:
+    """Returns the row for a post, or None if the post should be skipped. Raises on a temporary failure."""
+    posted_on = msg.date.astimezone(SINGAPORE).date()
+    try:
+        deal = extract_deal_with_openai(msg.text, posted_on)
+    except (BadRequestError, ValueError) as e:
+        # The problem is this post, not the service, so trying again tomorrow would not help.
+        print(f"  ⚠️ Skipping message {msg.id}: OpenAI could not read it ({type(e).__name__}).")
+        return None
+    if not deal or not is_actionable(deal):
+        print(f"  Skipping message {msg.id}: not a deal.")
+        return None
+
+    lat, lng = estimate_coordinates(deal["location"])
+    last_valid_date = deal.pop("last_valid_date")
+    return {
+        **deal,
+        "id": f"{channel_name}:{msg.id}",
+        "image_url": None,  # no image storage yet; the app shows a category image
+        "source_link": source_link,
+        "channel_name": channel_name,
+        "message_id": msg.id,
+        "posted_at": msg.date,
+        "expires_on": expiry_date(last_valid_date, posted_on, f"{deal['time_info']}\n{msg.text}"),
+        "lat": lat,
+        "lng": lng,
+    }
+
+
+async def save_new_deals(messages: list, channel_name: str, channel_input: str) -> int:
+    """
+    Saves the deals in messages, which must be oldest first.
+
+    The newest saved message_id is where the next run starts, so nothing newer than a
+    post that failed may be saved: it stops at that post and raises.
+    """
+    oldest = datetime.now(timezone.utc) - MAX_POST_AGE
+    messages = [
+        msg for msg in messages if msg.date > oldest and msg.text and len(msg.text.strip()) >= 10
+    ]
+    known = await asyncio.to_thread(known_deal_ids, [f"{channel_name}:{msg.id}" for msg in messages])
+    messages = [msg for msg in messages if f"{channel_name}:{msg.id}" not in known]
+
+    saved = 0
+    for start in range(0, len(messages), CHUNK_SIZE):
+        chunk = messages[start:start + CHUNK_SIZE]
+        results = await asyncio.gather(
+            *[
+                asyncio.to_thread(
+                    process_message,
+                    msg,
+                    channel_name,
+                    channel_input if channel_input.startswith("https://") else f"https://t.me/{channel_name}/{msg.id}",
+                )
+                for msg in chunk
+            ],
+            return_exceptions=True,
+        )
+
+        deals = []
+        failure = None
+        service_works = any(not isinstance(result, BaseException) for result in results)
+        for msg, result in zip(chunk, results):
+            if isinstance(result, BaseException):
+                # A post that still fails after a week while others succeed would block the channel forever.
+                if service_works and datetime.now(timezone.utc) - msg.date > STUCK_AFTER:
+                    print(f"  ⚠️ Giving up on message {msg.id}: {type(result).__name__}.")
+                    continue
+                failure = result
+                print(f"  ❌ Message {msg.id} failed. The next run starts again from here.")
+                break
+            if result:
+                deals.append(result)
+
+        await asyncio.to_thread(add_embeddings, deals)
+        saved += await asyncio.to_thread(insert_deals, deals)
+        for deal in deals:
+            print(f"  ✅ Saved deal to database: {deal['title']}")
+        if failure:
+            raise failure
+    return saved
+
+
+async def open_channel(client, channel_input: str):
+    """Finds the channel, and joins it first if it is private and the account is not a member yet."""
+    try:
+        return await client.get_entity(channel_input)
+    except ValueError:  # Telethon's error for an invite link to a channel we have not joined
+        if not channel_input.startswith("https://"):
+            raise
+    try:
+        await client(ImportChatInviteRequest(re.split(r"\+|joinchat/", channel_input)[-1]))
+        print("Joined the private channel.")
+    except UserAlreadyParticipantError:
+        pass
+    return await client.get_entity(channel_input)
+
+
+async def scrape_channel(client, channel_input: str) -> int:
+    channel_name = (
+        channel_input.split("/")[-1].replace("+", "invite_")
+        if channel_input.startswith("https://")
+        else channel_input.replace("@", "")
+    )
+    entity = await open_channel(client, channel_input)
+    newest = await asyncio.to_thread(newest_message_id, channel_name)
+
+    if newest is None:
+        messages = await client.get_messages(entity, limit=FIRST_RUN_LIMIT)
+        return await save_new_deals(list(reversed(messages)), channel_name, channel_input)
+
+    while True:
+        messages = await client.get_messages(entity, min_id=newest, reverse=True, limit=MAX_POSTS_PER_RUN)
+        saved = await save_new_deals(messages, channel_name, channel_input)
+        if saved or len(messages) < MAX_POSTS_PER_RUN:
+            return saved
+        # A full batch without one deal leaves no row to mark the progress, so the next run would
+        # read the same batch again. Go past it now.
+        newest = messages[-1].id
+
+
+def trigger_revalidate():
+    revalidate_url = os.getenv("REVALIDATE_URL")
+    revalidate_secret = os.getenv("REVALIDATE_SECRET")
+    if not revalidate_url or not revalidate_secret:
+        print("  ℹ️  REVALIDATE_URL/REVALIDATE_SECRET not set — skipping cache revalidation.")
+        return
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            revalidate_url,
+            method="POST",
+            headers={"Authorization": f"Bearer {revalidate_secret}"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            print(f"  ✅ Cache revalidated (HTTP {resp.status})")
+    except Exception as e:
+        print(f"  ⚠️  Cache revalidation failed (non-fatal): {e}")
+
+
+async def scrape_channels() -> bool:
+    """Scrapes the channels one by one. Returns False if any of them failed."""
+    if not openai_client:
+        print("Error: Please set OPENAI_API_KEY in your .env file.")
+        return False
+
+    failed = []
+    async with TelegramClient(SESSION_NAME, API_ID, API_HASH) as client:
+        for number, channel_input in enumerate(TARGET_CHANNELS, start=1):
+            # An invite link lets anyone join, so keep it out of the logs.
+            private = channel_input.startswith("https://")
+            label = f"private channel #{number}" if private else channel_input
+            print("-" * 60)
+            print(f"Processing target: {label}...")
+            try:
+                saved = await scrape_channel(client, channel_input)
+                print(f"Done with {label}. Added {saved} new deals.")
+            except FloodWaitError as e:
+                print(f"❌ Telegram flood wait on {label}: Telegram asks to wait {e.seconds} seconds.")
+                failed.append(label)
+            except Exception as e:
+                message = str(e)
+                if private:
+                    message = message.replace(re.split(r"\+|joinchat/", channel_input)[-1], "***")
+                print(f"❌ Error scraping {label}: {type(e).__name__}: {message}")
+                failed.append(label)
+
+    # Every run, not only after new deals: it also refreshes the page as old deals expire.
+    await asyncio.to_thread(trigger_revalidate)
+    if failed:
+        print(f"Failed channels: {', '.join(failed)}")
+    return not failed
+
+
+def backfill_missing_embeddings() -> bool:
+    rows = fetch_rows(
+        """
+        select id, title, description, category, price, discount, location, vibe, tags
+        from deals
+        where embedding is null or embedding_model is distinct from %s
+        order by id
+        """,
+        (EMBEDDING_MODEL,),
+    )
+    print(f"Backfilling embeddings for {len(rows)} deals...")
+
+    for start in range(0, len(rows), EMBEDDING_BATCH_SIZE):
+        batch = rows[start:start + EMBEDDING_BATCH_SIZE]
+        if not add_embeddings(batch):
+            return False
+        write_rows(
+            "update deals set embedding = %(embedding)s, embedding_model = %(embedding_model)s where id = %(id)s",
+            batch,
+        )
+        print(f"  ✅ Backfilled {start + len(batch)} of {len(rows)}")
+    return True
+
+
+def backfill_coordinates():
+    updated = 0
+    skipped = 0
+    errors = 0
+
+    print("Starting coordinate backfill...")
+    rows = fetch_rows("select id, location, lat, lng from deals where location <> '' order by id")
+
+    for row in rows:
+        new_lat, new_lng = estimate_coordinates(row["location"])
+
+        if row["lat"] == new_lat and row["lng"] == new_lng:
+            skipped += 1
+            continue
+
+        try:
+            write_rows("update deals set lat = %s, lng = %s where id = %s", [(new_lat, new_lng, row["id"])])
+            updated += 1
+        except psycopg.Error as e:
+            print(f"  Error updating a deal: {e}")
+            errors += 1
+
+        time.sleep(0.3)
+
+    print(f"\nDone. Updated: {updated}, Skipped (unchanged): {skipped}, Errors: {errors}")
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "backfill-embeddings":
+        ok = backfill_missing_embeddings()
+    elif command == "backfill-coordinates":
+        backfill_coordinates()
+        ok = True
+    else:
+        ok = asyncio.run(scrape_channels())
+    sys.exit(0 if ok else 1)

@@ -14,7 +14,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
 
 ```
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- SCRAPER  ·  GitHub Actions cron every 6h
+ SCRAPER  ·  GitHub Actions cron, once a day
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
  Telegram channels
@@ -26,7 +26,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
     category, expiry…)
          │
          ▼
-   Supabase
+   Neon Postgres
    ┌──────────────────────────────────┐
    │  deals table                     │
    │  pgvector embeddings             │  ◄── written here
@@ -44,7 +44,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
 
  / (home page)
  ┌──────────────────────────────────┐
- │  deal catalogue                  │  ◄── Supabase read
+ │  deal catalogue                  │  ◄── Neon read
  │  cached 1h, busted by scraper    │
  └──────────────────────────────────┘
 
@@ -59,7 +59,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
   │  Itinerary Agent (single agent)                 │
   │  · calls search_deals 1–3 times, one focused    │
   │    search per kind of stop                      │
-  │    → hybrid search over deals.json              │
+  │    → hybrid search over active deals            │
   │  · picks 2–5 deals by area, budget, timing      │
   │  · returns constraints, deal IDs, times, copy   │
   └───────────────────┬─────────────────────────────┘
@@ -118,7 +118,7 @@ Deal A wins because both searches ranked it high.
 
 ## Scraped channels
 
-The scraper currently pulls from these Telegram channels (defined in `TARGET_CHANNELS` in `telegram-scraper-python/scrape_to_supabase.py`):
+The scraper currently pulls from these Telegram channels (defined in `TARGET_CHANNELS` in `telegram-scraper-python/scrape_deals.py`):
 
 | Channel | Type | Handle / Link |
 |---|---|---|
@@ -133,7 +133,7 @@ To add a new channel, append to `TARGET_CHANNELS` — bare username for public c
 
 ## Origin
 
-This project is adapted from a [Cursor hackathon](https://github.com/cursor-hackathon-19ju) project, then extended into the current monorepo with a live Telegram scraper, Supabase RAG, and automated cache revalidation.
+This project is adapted from a [Cursor hackathon](https://github.com/cursor-hackathon-19ju) project, then extended into the current monorepo with a live Telegram scraper, RAG on Neon Postgres, and automated cache revalidation.
 
 ## License
 

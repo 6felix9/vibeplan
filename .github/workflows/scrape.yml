@@ -2,7 +2,7 @@ name: Scrape deals
 
 on:
   schedule:
-    - cron: "0 */6 * * *"  # every 6 hours
+    - cron: "17 23 * * *"  # 7:17 AM in Singapore; GitHub often delays jobs set for the full hour
   workflow_dispatch: {}      # manual trigger from GitHub UI
 
 jobs:
@@ -29,9 +29,9 @@ jobs:
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SOCLAAS_API_KEY: ${{ secrets.SOCLAAS_API_KEY }}
           REVALIDATE_URL: ${{ secrets.REVALIDATE_URL }}
           REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
-        run: python scrape_to_supabase.py
+        run: python scrape_deals.py

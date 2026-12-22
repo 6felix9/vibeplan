@@ -82,6 +82,8 @@ export default function HistoryPage() {
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    const removed = historyList.find((item) => item.id === id);
+    setError("");
     setHistoryList((prev) => prev.filter((item) => item.id !== id));
 
     try {
@@ -98,6 +100,12 @@ export default function HistoryPage() {
         throw new Error(data.error || "Failed to delete itinerary history.");
       }
     } catch (err) {
+      // It is still stored, so put it back in its place.
+      if (removed) {
+        setHistoryList((prev) =>
+          [...prev, removed].sort((a, b) => b.created_at.localeCompare(a.created_at))
+        );
+      }
       setError(err instanceof Error ? err.message : "Failed to delete itinerary history.");
     }
   };
@@ -140,9 +148,11 @@ export default function HistoryPage() {
                 Previously planned itineraries
               </h1>
             </div>
-            <p className="max-w-sm text-sm leading-6 text-muted-foreground">
-              {historyList.length} past plan{historyList.length === 1 ? "" : "s"} generated.
-            </p>
+            {!isLoading && !(error && historyList.length === 0) && (
+              <p className="max-w-sm text-sm leading-6 text-muted-foreground">
+                {historyList.length} past plan{historyList.length === 1 ? "" : "s"} generated.
+              </p>
+            )}
           </div>
 
           {error && (
@@ -216,7 +226,10 @@ export default function HistoryPage() {
                         <div className="flex items-center gap-2">
                           <Button
                             type="button"
-                            onClick={() => handleViewItinerary(item)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleViewItinerary(item);
+                            }}
                             className="rounded-full bg-[#d72d2d] text-white hover:bg-[#bd2424]"
                           >
                             View Plan
@@ -237,7 +250,7 @@ export default function HistoryPage() {
                 </Card>
               ))}
             </div>
-          ) : (
+          ) : error ? null : (
             <div className="flex min-h-[420px] flex-col items-center justify-center rounded-lg border border-dashed border-red-200 bg-[#fffdf8] px-6 text-center">
               <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-red-50 text-[#d72d2d]">
                 <History className="h-7 w-7" />

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Must match ALLOWED_CATEGORIES in telegram-scraper-python/scrape_to_supabase.py.
+// Must match ALLOWED_CATEGORIES in telegram-scraper-python/scrape_deals.py.
 export const DEAL_CATEGORIES = [
   "Artsy",
   "Event",
@@ -107,8 +107,7 @@ export type ItineraryConstraints = z.infer<typeof ItineraryConstraintsSchema>;
 export type Deal = z.infer<typeof DealSchema>;
 export type DealSearchInput = z.infer<typeof DealSearchInputSchema>;
 
-/** "supabase" only appears on itineraries saved before the move off Supabase. */
-export type RetrievalMode = "snapshot" | "supabase";
+export type RetrievalMode = "neon";
 
 export type ItineraryApiResponse = {
   itinerary: Itinerary;

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
-import { createSupabaseServiceClient } from "@/lib/supabaseServer";
+import { getDb } from "@/lib/db";
+import type { Itinerary, ItineraryConstraints } from "@/lib/itinerary/types";
 
 export const runtime = "nodejs";
 
@@ -19,21 +20,26 @@ export async function GET(request: Request) {
     const { sessionId } = SessionQuerySchema.parse({
       sessionId: searchParams.get("sessionId"),
     });
-    const supabase = createSupabaseServiceClient();
+    const rows = await getDb()`
+      select id, created_at, query, itinerary, constraints, retrieval_mode
+      from itinerary_history
+      where session_id = ${sessionId}
+      order by created_at desc`;
 
-    const { data, error } = await supabase
-      .from("itinerary_history")
-      .select(
-        "id,created_at,query,itinerary,constraints,retrieval_mode,title,summary,area,budget,vibe"
-      )
-      .eq("session_id", sessionId)
-      .order("created_at", { ascending: false });
+    const history = rows.map((row) => {
+      const { title, summary } = row.itinerary as Itinerary;
+      const constraints = row.constraints as ItineraryConstraints | null;
+      return {
+        ...row,
+        title,
+        summary: summary.description,
+        area: summary.area,
+        budget: summary.budget,
+        vibe: constraints?.vibe ?? null,
+      };
+    });
 
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    return NextResponse.json({ history: data ?? [] });
+    return NextResponse.json({ history });
   } catch (error) {
     console.error("History fetch failed:", error);
 
@@ -54,17 +60,9 @@ export async function GET(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const body = DeleteHistorySchema.parse(await request.json());
-    const supabase = createSupabaseServiceClient();
-
-    const { error } = await supabase
-      .from("itinerary_history")
-      .delete()
-      .eq("session_id", body.sessionId)
-      .eq("id", body.id);
-
-    if (error) {
-      throw new Error(error.message);
-    }
+    await getDb()`
+      delete from itinerary_history
+      where session_id = ${body.sessionId} and id = ${body.id}`;
 
     return NextResponse.json({ ok: true });
   } catch (error) {
