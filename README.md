@@ -80,52 +80,41 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
 
 ## How the hybrid RAG works
 
-**Current data source:** the Supabase project has been retired. Until the [Neon migration](https://github.com/6felix9/vibeplan/issues/3), the app searches the deals saved in `vibeplan-app/src/data/deals.json`, in memory. The scraper and `supabase/` still target the old database.
-
-Each `search_deals` call finds deals in two ways and merges the results:
+The AI agent calls `search_deals` to find deals. Each search looks for deals in two ways, then combines the results:
 
 ```
 search_deals("1-for-1 matcha", area: "Orchard", max_price: 20)
-        │
-        ▼
- 1. Filter      drop deals in the wrong category, over budget or elsewhere
-        │
-        ├──────────────────────────────┐
-        ▼                              ▼
- 2a. Keyword (BM25)             2b. Vector (cosine)
-     exact words: brands,           similar meaning: "sweet treat"
-     places, "1-for-1"              finds desserts
-     top 20                         top 20, similarity ≥ 0.25
-        │                              │
-        └──────────────┬───────────────┘
-                       ▼
- 3. Merge       Reciprocal Rank Fusion: score = Σ 1 / (60 + rank)
-                       │
-                       ▼
-                top 8 deals → agent picks the stops
+       │
+       ▼
+1. Filter      remove deals with the wrong area, price or category
+       │
+       ├──────────────────────────────┐
+       ▼                              ▼
+2a. Keyword search (BM25)      2b. Vector search
+    finds the same words           finds similar meaning
+    "matcha" → "matcha latte"      "sweet treat" → desserts
+       │                              │
+       └──────────────┬───────────────┘
+                      ▼
+3. Merge (RRF)   score = 1 / (60 + rank), added up from both lists
+                 so deals ranked high in both come first
+                      │
+                      ▼
+               top 8 deals → agent picks the stops
 ```
 
-1. **Filter.** Filters run before ranking, so a filtered deal never takes up a slot.
-   - *Category:* `Offer` and `Promo` always pass, because the scraper files many food deals under them.
-   - *Price:* deals with no stated amount ("1-for-1", "50% off") pass.
-   - *Area:* chain-wide deals ("All outlets") and deals with no address pass. "All outlets excl. Jewel" does not match Jewel.
-2. **Rank twice.**
-   - *BM25* gives rare words more weight than common ones. Title words count three times, and tags and location twice. "1-for-1", "buy 1 get 1", "b1g1" and "bogo" are indexed as the same term.
-   - *Vector search* compares `text-embedding-3-small` embeddings (512 dimensions). Deals are embedded ahead of time; only the query is embedded per search.
-3. **Merge by rank.** BM25 and cosine scores are on different scales, so only positions are combined. A deal that ranks well in both lists beats one that ranks well in one. Deals that name the requested area get a boost equal to one extra first place.
+**How RRF works.** Reciprocal Rank Fusion scores each deal by its position in the two lists, because the raw keyword and vector scores can't be compared.
 
-If the query embedding fails or there is no OpenAI key, search runs on keywords alone.
+- Each list gives a deal `1 / (60 + rank)` points, and the points are added up.
+- A deal missing from one list gets no points from it, but can still make the top 8.
+- Deals that name the requested area get a small bonus.
 
-**Results.** Share of the right deals found in the top 8, on the saved deals:
-
-| Queries | Vector only | Keyword only | Hybrid |
+| Deal | Keyword rank | Vector rank | Score |
 | --- | --- | --- | --- |
-| All 30 | 80% | 82% | **87%** |
-| 12 not used for tuning | 80% | 82% | **89%** |
+| A | 2nd | 2nd | 1/62 + 1/62 = **0.032** |
+| B | 1st | not found | 1/61 = **0.016** |
 
-"Right" was decided by text-matching rules, which slightly favours keyword search. Vector search alone still did better on a few loosely worded queries, such as "sweet treat after dinner".
-
-**Code** (in `vibeplan-app/`): ranking is in `src/lib/itinerary/hybridSearch.ts`; filters and data loading are in `src/lib/itinerary/repository.ts`. After changing `deals.json`, run `npm run embed:deals` to refresh `src/data/deal-embeddings.json`. Deals without an embedding can still be found by keyword.
+Deal A wins because both searches ranked it high.
 
 ## Scraped channels
 
