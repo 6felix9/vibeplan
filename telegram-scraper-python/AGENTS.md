@@ -22,4 +22,4 @@
 
 ## Others
 - Never print invite links, or ids and channel names of private channels (they contain the invite hash).
-- Never commit `.env` or `scraper_session.session`: the session file is a logged-in Telegram account.
+- Never commit `.env.local` or `scraper_session.session`: the session file is a logged-in Telegram account.

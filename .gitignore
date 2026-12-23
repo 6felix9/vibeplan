@@ -6,6 +6,3 @@
 .antigravitycli/
 .claude/
 skills-lock.json
-
-# Supabase CLI temp files
-supabase/.temp/

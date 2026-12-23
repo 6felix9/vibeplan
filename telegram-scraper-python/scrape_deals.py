@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from telethon import TelegramClient
 from telethon.tl.functions.messages import ImportChatInviteRequest
 from telethon.errors import FloodWaitError, UserAlreadyParticipantError
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 from openai import (
     APIConnectionError,
     BadRequestError,
@@ -24,7 +24,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 from pydantic import BaseModel, Field
 
 # Load environment variables
-load_dotenv()
+load_dotenv(find_dotenv(".env.local"))
 
 # Telethon waits out short flood waits by itself and only reports them at INFO level.
 logging.basicConfig(format="%(name)s: %(message)s")
@@ -103,7 +103,7 @@ class DealExtraction(BaseModel):
 
 # Validate required variables
 if not API_ID_RAW or not API_HASH:
-    print("Error: Please set TELEGRAM_API_ID and TELEGRAM_API_HASH in your .env file.")
+    print("Error: Please set TELEGRAM_API_ID and TELEGRAM_API_HASH in your .env.local file.")
     sys.exit(1)
 
 try:
@@ -113,11 +113,11 @@ except ValueError:
     sys.exit(1)
 
 if not DATABASE_URL:
-    print("Error: Please set DATABASE_URL in your .env file.")
+    print("Error: Please set DATABASE_URL in your .env.local file.")
     sys.exit(1)
 
 if not SOCLAAS_API_KEY:
-    print("Error: Please set SOCLAAS_API_KEY in your .env file.")
+    print("Error: Please set SOCLAAS_API_KEY in your .env.local file.")
     sys.exit(1)
 
 # max_retries=0 because the retry decorator below does the retrying.
