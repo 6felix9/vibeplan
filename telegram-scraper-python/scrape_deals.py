@@ -5,7 +5,9 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
+from collections import Counter
 import boto3
 import requests
 import psycopg
@@ -146,6 +148,33 @@ def retry_on(*errors):
 
 
 TEMPORARY_API_ERRORS = (APIConnectionError, RateLimitError, InternalServerError)
+
+# Totals for the summary at the end of a run. Posts are processed in threads, hence the lock.
+stats = Counter()
+stats_lock = threading.Lock()
+
+
+def count(name: str, amount: int = 1):
+    with stats_lock:
+        stats[name] += amount
+
+
+def call_model(create, **request):
+    """Makes one model request and counts it, its failure and the tokens it used."""
+    count("model_calls")
+    try:
+        response = create(**request)
+    except OpenAIError:
+        count("failed_calls")
+        raise
+    usage = getattr(response, "usage", None)
+    input_tokens = getattr(usage, "prompt_tokens", 0) or 0
+    output_tokens = getattr(usage, "completion_tokens", 0) or 0
+    count("input_tokens", input_tokens)
+    count("output_tokens", output_tokens)
+    count(f"input_tokens:{request['model']}", input_tokens)  # per model, because their rates differ
+    count(f"output_tokens:{request['model']}", output_tokens)
+    return response
 
 # Target channels list (public usernames and invite links)
 TARGET_CHANNELS = [
@@ -437,7 +466,9 @@ def build_embedding_text(deal: dict) -> str:
 
 @retry_on(*TEMPORARY_API_ERRORS)
 def request_embeddings(texts: list[str]) -> list[list[float]]:
-    response = soclaas_client.embeddings.create(model=EMBEDDING_MODEL, input=texts, encoding_format="float")
+    response = call_model(
+        soclaas_client.embeddings.create, model=EMBEDDING_MODEL, input=texts, encoding_format="float"
+    )
     vectors = [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
     if len(vectors) != len(texts) or any(len(vector) != EMBEDDING_DIMENSIONS for vector in vectors):
         raise ValueError("unexpected number or size of embeddings")
@@ -516,6 +547,7 @@ async def add_photo(client, msg, deal: dict):
         if data:
             deal["image_url"] = await asyncio.to_thread(upload_photo, data)
     except Exception as e:
+        count("photo_failures")
         print(f"  ⚠️ No photo for message {msg.id}: {type(e).__name__}.")
 
 
@@ -556,7 +588,8 @@ SAVE_DEAL_TOOL = {
 @retry_on(*TEMPORARY_API_ERRORS, ValueError)
 def extract_deal(text: str, posted_on: date) -> dict:
     """Raises if there is still no usable answer after the retries."""
-    response = soclaas_client.chat.completions.create(
+    response = call_model(
+        soclaas_client.chat.completions.create,
         model=EXTRACTION_MODEL,
         reasoning_effort=EXTRACTION_REASONING,
         messages=[
@@ -569,21 +602,28 @@ def extract_deal(text: str, posted_on: date) -> dict:
         tools=[SAVE_DEAL_TOOL],
     )
     calls = response.choices[0].message.tool_calls if response.choices else None
-    if not calls:
-        raise ValueError("the model did not call save_deal")
-    return normalize_deal(DealExtraction.model_validate_json(calls[0].function.arguments))
+    try:
+        if not calls:
+            raise ValueError("the model did not call save_deal")
+        return normalize_deal(DealExtraction.model_validate_json(calls[0].function.arguments))
+    except ValueError:
+        count("failed_calls")
+        raise
 
 
 def process_message(msg, channel_name: str, source_link: str) -> dict | None:
     """Returns the row for a post, or None if the post should be skipped. Raises on a temporary failure."""
     posted_on = msg.date.astimezone(SINGAPORE).date()
+    count("posts_checked")
     try:
         deal = extract_deal(msg.text, posted_on)
     except (BadRequestError, ValueError) as e:
         # The problem is this post, not the service, so trying again tomorrow would not help.
+        count("unreadable")
         print(f"  ⚠️ Skipping message {msg.id}: the model could not read it ({type(e).__name__}).")
         return None
     if not is_actionable(deal):
+        count("not_deals")
         print(f"  Skipping message {msg.id}: not a deal.")
         return None
 
@@ -641,9 +681,11 @@ async def save_new_deals(client, messages: list, channel_name: str, channel_inpu
             if isinstance(result, BaseException):
                 # A post that still fails after a week while others succeed would block the channel forever.
                 if service_works and datetime.now(timezone.utc) - msg.date > STUCK_AFTER:
+                    count("failed_posts")
                     print(f"  ⚠️ Giving up on message {msg.id}: {type(result).__name__}.")
                     continue
                 failure = result
+                count("failed_posts")
                 print(f"  ❌ Message {msg.id} failed. The next run starts again from here.")
                 break
             if result:
@@ -651,8 +693,13 @@ async def save_new_deals(client, messages: list, channel_name: str, channel_inpu
                 photos.append(add_photo(client, msg, result))
 
         await asyncio.gather(*photos)
-        await asyncio.to_thread(add_embeddings, deals)
-        saved += await asyncio.to_thread(insert_deals, deals)
+        embedded = await asyncio.to_thread(add_embeddings, deals)
+        inserted = await asyncio.to_thread(insert_deals, deals)
+        saved += inserted
+        count("added", inserted)
+        count("without_photo", sum(deal["image_url"] is None for deal in deals))
+        count("without_location", sum(deal["lat"] is None for deal in deals))
+        count("without_embedding", 0 if embedded else len(deals))
         for deal in deals:
             print(f"  ✅ Saved deal to database: {deal['title']}")
         if failure:
@@ -698,9 +745,65 @@ async def scrape_channel(client, channel_input: str) -> int:
         newest = messages[-1].id
 
 
+def estimate_cost() -> str:
+    """The run's cost in USD at SoCLaaS reference rates. It counts against the key's budget; nothing is billed."""
+    try:
+        rates = {model.id: model.model_extra["soclaas"] for model in soclaas_client.models.list().data}
+        microdollars = sum(
+            stats[f"{kind}_tokens:{model}"] * rates[model][f"{kind}_microdollars_per_million_tokens"]
+            for model in (EXTRACTION_MODEL, EMBEDDING_MODEL)
+            for kind in ("input", "output")
+        ) / 1_000_000
+    except (OpenAIError, KeyError, TypeError) as e:
+        print(f"  ⚠️ Could not get model rates: {type(e).__name__}.")
+        return "not available"
+    return f"${microdollars / 1_000_000:.4f}"
+
+
+def build_summary(channels: list[tuple[str, Counter, bool]], seconds: float) -> str:
+    """The end-of-run totals as Markdown, which also reads well in a plain log."""
+    failed = sum(not ok for _, _, ok in channels)
+    minutes, seconds = divmod(round(seconds), 60)
+    rows = [
+        ("New deals added", stats["added"]),
+        ("Posts checked", stats["posts_checked"]),
+        ("Skipped: not a deal", stats["not_deals"]),
+        ("Skipped: could not be read", stats["unreadable"]),
+        ("Posts that failed", stats["failed_posts"]),
+        ("Channels that failed", f"{failed} of {len(channels)}"),
+        ("Model calls (failed)", f"{stats['model_calls']} ({stats['failed_calls']})"),
+        ("Tokens in / out", f"{stats['input_tokens']:,} / {stats['output_tokens']:,}"),
+        ("Estimated cost (not billed)", estimate_cost()),
+        ("Added without a photo (upload errors)", f"{stats['without_photo']} ({stats['photo_failures']})"),
+        ("Added without a map location", stats["without_location"]),
+        ("Added without an embedding", stats["without_embedding"]),
+        ("Time taken", f"{minutes}m {seconds}s"),
+    ]
+    lines = [f"## {'❌' if failed else '✅'} Scrape summary", "", "| Stat | Value |", "| --- | --- |"]
+    lines += [f"| {name} | {value} |" for name, value in rows]
+    lines += ["", "| Channel | Added | Checked | Status |", "| --- | --- | --- | --- |"]
+    lines += [
+        f"| {label} | {totals['added']} | {totals['posts_checked']} | {'OK' if ok else 'Failed'} |"
+        for label, totals, ok in channels
+    ]
+    return "\n".join(lines)
+
+
+def publish_summary(summary: str):
+    print("-" * 60)
+    print(summary)
+    # GitHub Actions shows this file on the run's page.
+    path = os.getenv("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(summary + "\n")
+
+
 async def scrape_channels() -> bool:
     """Scrapes the channels one by one. Returns False if any of them failed."""
     failed = []
+    channels = []  # (label, totals, succeeded) for the summary
+    started = time.monotonic()
     async with TelegramClient(SESSION_NAME, API_ID, API_HASH) as client:
         for number, channel_input in enumerate(TARGET_CHANNELS, start=1):
             # An invite link lets anyone join, so keep it out of the logs.
@@ -708,6 +811,8 @@ async def scrape_channels() -> bool:
             label = f"private channel #{number}" if private else channel_input
             print("-" * 60)
             print(f"Processing target: {label}...")
+            before = stats.copy()
+            failures_before = len(failed)
             try:
                 saved = await scrape_channel(client, channel_input)
                 print(f"Done with {label}. Added {saved} new deals.")
@@ -720,9 +825,11 @@ async def scrape_channels() -> bool:
                     message = message.replace(re.split(r"\+|joinchat/", channel_input)[-1], "***")
                 print(f"❌ Error scraping {label}: {type(e).__name__}: {message}")
                 failed.append(label)
+            channels.append((label, stats - before, len(failed) == failures_before))
 
     if failed:
         print(f"Failed channels: {', '.join(failed)}")
+    publish_summary(build_summary(channels, time.monotonic() - started))
     return not failed
 
 
