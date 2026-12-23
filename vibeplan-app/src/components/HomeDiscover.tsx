@@ -1,46 +1,36 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import Image from "next/image";
+import { FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import {
-  ArrowRight,
-  ArrowUpDown,
-  CalendarDays,
-  Clock,
-  Heart,
-  MapPin,
-  Search,
-  Sparkles,
-  Tag,
-} from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { ArrowRight, ArrowUpDown, Search, Tag } from "lucide-react";
+import { DealCard } from "@/components/DealCard";
+import { DealPanel } from "@/components/DealPanel";
+import { getCardPhotoRatio } from "@/components/DealPhoto";
+import { DiscoverHeading, DiscoverMain, DiscoverSection } from "@/components/DiscoverLayout";
+import { DiscoverSkeleton } from "@/components/DiscoverSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-import { DiscoverSkeleton } from "@/components/DiscoverSkeleton";
+import { buildActivityLoadingHref, buildPlanAroundQuery } from "@/lib/activityPlanning";
+import { readCategoryCookie, writeCategoryCookie } from "@/lib/categoryCookie";
 import { type HomeActivity } from "@/lib/homeActivities";
-import { cn } from "@/lib/utils";
 import { useSavedActivities } from "@/lib/hooks/useSavedActivities";
+import { shuffleWithSeed } from "@/lib/shuffle";
+import { cn } from "@/lib/utils";
 
-const CATEGORY_KEY = "vibeplan:discover-category";
-const PAGE_SIZE_MOBILE = 25;
-const PAGE_SIZE_DESKTOP = 50;
-const LOAD_MORE_BATCH = 25;
+const PAGE_SIZE = 24;
+const EAGER_PHOTOS = 4;
+
+const STAGGER_MS = 45;
+const MAX_STAGGERED_CARDS = 12;
+const TILTS = [-2.5, 1.5, 2, -1.5, 2.5, -2];
 
 type SortOrder = "random" | "newest" | "price-asc" | "price-desc" | "a-z";
 
 const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
   { value: "random", label: "Random" },
-  { value: "newest", label: "Recently Added" },
-  { value: "price-asc", label: "Price: Low → High" },
-  { value: "price-desc", label: "Price: High → Low" },
+  { value: "newest", label: "Recently added" },
+  { value: "price-asc", label: "Price: low to high" },
+  { value: "price-desc", label: "Price: high to low" },
   { value: "a-z", label: "A–Z" },
 ];
 
@@ -50,32 +40,20 @@ function parsePriceValue(price: string): number {
   return parseFloat(match[0].replace(/,/g, ""));
 }
 
-function buildLoadingHref(query: string) {
-  const searchParams = {
-    activities: [],
-    budget: 2,
-    mbti: "",
-    spicy: false,
-    query,
-  };
-  const params = new URLSearchParams();
-  params.set("data", JSON.stringify(searchParams));
-  return `/loading?${params.toString()}`;
-}
-
-function shuffleActivities(activities: HomeActivity[]) {
-  const shuffled = [...activities];
-
-  for (let i = shuffled.length - 1; i > 0; i -= 1) {
-    const randomValue =
-      typeof crypto !== "undefined"
-        ? crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32
-        : Math.random();
-    const j = Math.floor(randomValue * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+/** `activities` must be newest first. */
+function sortActivities(activities: HomeActivity[], sortOrder: SortOrder, shuffleSeed: number) {
+  switch (sortOrder) {
+    case "random":
+      return shuffleWithSeed(activities, shuffleSeed);
+    case "newest":
+      return activities;
+    case "price-asc":
+      return [...activities].sort((a, b) => parsePriceValue(a.price) - parsePriceValue(b.price));
+    case "price-desc":
+      return [...activities].sort((a, b) => parsePriceValue(b.price) - parsePriceValue(a.price));
+    case "a-z":
+      return [...activities].sort((a, b) => a.title.localeCompare(b.title));
   }
-
-  return shuffled;
 }
 
 const THREE_COLUMNS = "(min-width: 640px)";
@@ -93,12 +71,16 @@ function getColumnCount() {
 }
 
 /** Rough card height in px, only used to pick the shortest column. */
-function estimateCardHeight(activity: HomeActivity, isMobile: boolean) {
-  const [mobileImage, desktopImage] = activity.imageClass
-    .split(" ")
-    .map((c) => parseFloat(c.replace(/^(sm:)?h-\[?/, "")) * (c.includes("rem") ? 16 : 4));
-  const titleLines = Math.ceil(activity.title.length / (isMobile ? 18 : 27));
-  return (isMobile ? mobileImage + 130 : desktopImage + 160) + titleLines * (isMobile ? 20 : 25);
+function estimateCardHeight(activity: HomeActivity, columnCount: number) {
+  const isMobile = columnCount === 2;
+  const width = isMobile ? 165 : 285;
+  const lines = (text: string, maxLines: number) =>
+    Math.min(maxLines, Math.ceil(text.length / (width / 6.5)));
+
+  const photo = width / getCardPhotoRatio(activity.imageRatio);
+  const title = Math.ceil(activity.title.length / (width / 9)) * (isMobile ? 21 : 25);
+  const details = lines(activity.discount ?? activity.description, 2) + lines(activity.time, 2);
+  return photo + title + details * 19 + 100;
 }
 
 /**
@@ -113,20 +95,22 @@ function packColumns(activities: HomeActivity[], columnCount: number) {
   activities.forEach((activity, index) => {
     const shortest = columns.reduce((a, b) => (b.height < a.height ? b : a));
     shortest.items.push({ activity, index });
-    shortest.height += estimateCardHeight(activity, columnCount === 2);
+    shortest.height += estimateCardHeight(activity, columnCount);
   });
   return columns.map((column) => column.items);
 }
+
+const subscribeToNothing = () => () => {};
 
 function EmptyDeals({ category, onShowAll }: { category: string; onShowAll: () => void }) {
   const isFiltered = category !== "All";
 
   return (
-    <div className="rounded-lg border border-dashed border-red-200 bg-white/70 px-6 py-14 text-center sm:py-20">
-      <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#fff1f1] text-[#d72d2d]">
+    <div className="rise-in rounded-xl border border-dashed border-primary/25 bg-white/80 px-6 py-14 text-center sm:py-20">
+      <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
         <Tag className="h-5 w-5" />
       </div>
-      <h2 className="font-serif text-2xl italic text-primary">
+      <h2 className="font-serif text-2xl italic">
         {isFiltered ? `No ${category} deals right now` : "No deals right now"}
       </h2>
       <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
@@ -135,11 +119,7 @@ function EmptyDeals({ category, onShowAll }: { category: string; onShowAll: () =
           : "New deals are added every day. Check back soon."}
       </p>
       {isFiltered && (
-        <Button
-          type="button"
-          onClick={onShowAll}
-          className="mt-5 rounded-full bg-[#d72d2d] px-5 text-white hover:bg-[#bd2424]"
-        >
+        <Button type="button" onClick={onShowAll} className="mt-5 rounded-full px-5">
           Show all deals
         </Button>
       )}
@@ -147,494 +127,268 @@ function EmptyDeals({ category, onShowAll }: { category: string; onShowAll: () =
   );
 }
 
-export function HomeDiscover({ initialActivities }: { initialActivities: HomeActivity[] }) {
+function SortMenu({ value, onChange }: { value: SortOrder; onChange: (value: SortOrder) => void }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const closeOnOutsideClick = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setIsOpen(false);
+    };
+    const closeOnEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isOpen]);
+
+  return (
+    <div ref={menuRef} className="relative">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((open) => !open)}
+        className="flex h-9 items-center gap-1.5 rounded-full border border-border bg-white/80 px-3.5 text-sm font-medium transition-colors duration-200 hover:border-primary/40 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 aria-expanded:border-primary/40 aria-expanded:bg-white"
+      >
+        <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="sr-only">Sort: </span>
+        {SORT_OPTIONS.find((option) => option.value === value)?.label}
+      </button>
+      {isOpen && (
+        <div className="absolute right-0 top-11 z-30 min-w-[190px] origin-top-right rounded-xl border border-border bg-white p-1 shadow-card-hover duration-200 ease-smooth animate-in fade-in-0 zoom-in-95">
+          {SORT_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={value === option.value}
+              onClick={() => {
+                onChange(option.value);
+                setIsOpen(false);
+              }}
+              className={cn(
+                "w-full rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-secondary",
+                value === option.value && "font-semibold text-primary"
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function HomeDiscover({
+  activities,
+  shuffleSeed,
+  initialCategory,
+  initialColumnCount,
+}: {
+  /** Newest first. */
+  activities: HomeActivity[];
+  shuffleSeed: number;
+  initialCategory: string | null;
+  /** For the server's HTML. 0 when it can't tell how many fit: a skeleton shows until the browser can. */
+  initialColumnCount: number;
+}) {
   const router = useRouter();
   const [query, setQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("All");
-  const [selectedActivity, setSelectedActivity] = useState<HomeActivity | null>(
-    null
-  );
-  const [allActivities, setAllActivities] = useState<HomeActivity[] | null>(null);
+  const [chosenCategory, setChosenCategory] = useState<string | null>(null);
   const [sortOrder, setSortOrder] = useState<SortOrder>("random");
-  const [isSortOpen, setIsSortOpen] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE_DESKTOP);
-  const [isFetching, setIsFetching] = useState(false);
-  const [hasMore, setHasMore] = useState(true);
-  const sortRef = useRef<HTMLDivElement>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [openedActivity, setOpenedActivity] = useState<HomeActivity | null>(null);
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const { isSaved, toggleSaved } = useSavedActivities();
 
-  useEffect(() => {
-    const frameId = requestAnimationFrame(() => {
-      setAllActivities(shuffleActivities(initialActivities));
-    });
-
-    return () => cancelAnimationFrame(frameId);
-  }, [initialActivities]);
-
-  useEffect(() => {
-    const isMobile = window.innerWidth < 640;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setVisibleCount(isMobile ? PAGE_SIZE_MOBILE : PAGE_SIZE_DESKTOP);
-  }, []);
-
-  const [categories, setCategories] = useState<string[]>(["All"]);
-
-  useEffect(() => {
-    fetch("/api/categories")
-      .then((r) => r.json())
-      .then(({ categories: cats }: { categories: string[] }) => {
-        if (Array.isArray(cats) && cats.length > 1) setCategories(cats);
-      })
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const stored = localStorage.getItem(CATEGORY_KEY);
-    if (!stored) return;
-    const validCats = new Set(initialActivities.map((a) => a.category));
-    if (stored === "All" || validCats.has(stored)) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSelectedCategory(stored);
-    }
-  }, [initialActivities]);
-
-  useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (sortRef.current && !sortRef.current.contains(e.target as Node)) {
-        setIsSortOpen(false);
-      }
-    };
-    if (isSortOpen) document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, [isSortOpen]);
-
-  const selectCategory = (category: string) => {
-    setSelectedCategory(category);
-    localStorage.setItem(CATEGORY_KEY, category);
-  };
-
-  const featuredActivities = useMemo(() => {
-    if (!allActivities) return [];
-    const filtered =
-      selectedCategory === "All"
-        ? allActivities
-        : allActivities.filter((a) => a.category === selectedCategory);
-
-    if (sortOrder === "random") return filtered;
-
-    const sorted = [...filtered];
-    if (sortOrder === "newest") {
-      const originalIndex = new Map(initialActivities.map((a, i) => [a.id, i]));
-      sorted.sort((a, b) => (originalIndex.get(a.id) ?? 0) - (originalIndex.get(b.id) ?? 0));
-    } else if (sortOrder === "price-asc") {
-      sorted.sort((a, b) => parsePriceValue(a.price) - parsePriceValue(b.price));
-    } else if (sortOrder === "price-desc") {
-      sorted.sort((a, b) => parsePriceValue(b.price) - parsePriceValue(a.price));
-    } else if (sortOrder === "a-z") {
-      sorted.sort((a, b) => a.title.localeCompare(b.title));
-    }
-    return sorted;
-  }, [selectedCategory, allActivities, sortOrder, initialActivities]);
-
-  const visibleActivities = useMemo(
-    () => featuredActivities.slice(0, visibleCount),
-    [featuredActivities, visibleCount]
+  const categories = useMemo(
+    () => ["All", ...Array.from(new Set(activities.map((a) => a.category))).sort()],
+    [activities]
   );
 
-  const columnCount = useSyncExternalStore(subscribeToColumnCount, getColumnCount, () => 2);
+  const storedCategory = useSyncExternalStore(
+    subscribeToNothing,
+    readCategoryCookie,
+    () => initialCategory
+  );
+  const wantedCategory = chosenCategory ?? storedCategory ?? "All";
+  const selectedCategory = categories.includes(wantedCategory) ? wantedCategory : "All";
+
+  const columnCount = useSyncExternalStore(
+    subscribeToColumnCount,
+    getColumnCount,
+    () => initialColumnCount
+  );
+
+  const matchingActivities = useMemo(() => {
+    const sorted = sortActivities(activities, sortOrder, shuffleSeed);
+    return selectedCategory === "All"
+      ? sorted
+      : sorted.filter((a) => a.category === selectedCategory);
+  }, [activities, sortOrder, shuffleSeed, selectedCategory]);
+
   const columns = useMemo(
-    () => packColumns(visibleActivities, columnCount),
-    [visibleActivities, columnCount]
+    () => packColumns(matchingActivities.slice(0, visibleCount), columnCount || 1),
+    [matchingActivities, visibleCount, columnCount]
   );
 
-  useEffect(() => {
-    const isMobile = window.innerWidth < 640;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setVisibleCount(isMobile ? PAGE_SIZE_MOBILE : PAGE_SIZE_DESKTOP);
-  }, [selectedCategory, sortOrder]);
-
-  const handleLoadMore = useCallback(async () => {
-    if (isFetching) return;
-
-    if (visibleCount < featuredActivities.length) {
-      setVisibleCount((c) => c + LOAD_MORE_BATCH);
-      return;
-    }
-
-    if (!hasMore) return;
-
-    setIsFetching(true);
-    try {
-      const res = await fetch(
-        `/api/deals?offset=${allActivities?.length ?? 0}&limit=${LOAD_MORE_BATCH}`
-      );
-      if (!res.ok) throw new Error(`Loading more deals failed: ${res.status}`);
-      const { deals, hasMore: more } = await res.json();
-      setAllActivities((prev) => [...(prev ?? []), ...deals]);
-      setHasMore(more);
-      setVisibleCount((c) => c + LOAD_MORE_BATCH);
-    } catch (error) {
-      // Stop here, or the scroll observer would retry without end.
-      console.error(error);
-      setHasMore(false);
-    } finally {
-      setIsFetching(false);
-    }
-  }, [isFetching, visibleCount, featuredActivities.length, hasMore, allActivities]);
+  const hasMore = visibleCount < matchingActivities.length;
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel) return;
+    if (!sentinel || !hasMore) return;
     const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) handleLoadMore(); },
-      { rootMargin: "200px" }
+      ([entry]) => {
+        if (entry.isIntersecting) setVisibleCount((count) => count + PAGE_SIZE);
+      },
+      { rootMargin: "600px" }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [handleLoadMore]);
+    // visibleCount: observe again after each batch, in case the end is still in view.
+  }, [hasMore, visibleCount, columnCount]);
 
-  const submitSearch = (searchQuery: string) => {
-    const trimmedQuery = searchQuery.trim();
-    if (!trimmedQuery) return;
-    router.push(buildLoadingHref(trimmedQuery));
+  const selectCategory = (category: string) => {
+    setChosenCategory(category);
+    setVisibleCount(PAGE_SIZE);
+    writeCategoryCookie(category);
+  };
+
+  const selectSortOrder = (order: SortOrder) => {
+    setSortOrder(order);
+    setVisibleCount(PAGE_SIZE);
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    submitSearch(query);
-  };
-
-  const planAroundActivity = (activity: HomeActivity) => {
-    submitSearch(
-      `Plan a day around ${activity.title} near ${activity.location}. Keep it ${activity.vibe.toLowerCase()} and include deals if possible.`
-    );
+    const trimmedQuery = query.trim();
+    if (trimmedQuery) router.push(buildActivityLoadingHref(trimmedQuery));
   };
 
   return (
     <>
-      <main className="min-h-screen px-2.5 pb-14 pt-5 sm:px-6 sm:pt-7 md:px-10">
-        <section className="mx-auto w-full max-w-5xl pb-9 pt-4 sm:pb-12 sm:pt-6">
-          <div className="mb-5 flex items-center justify-center gap-2 font-serif text-3xl italic leading-tight text-black sm:mb-6 sm:text-5xl">
-            <Sparkles className="h-5 w-5 text-black sm:h-7 sm:w-7" />
-            Discover what fits today
-          </div>
+      <DiscoverMain>
+        <DiscoverSection>
+          <DiscoverHeading />
 
           <form
+            role="search"
             onSubmit={handleSubmit}
-            className="group relative isolate flex w-full items-center gap-2 rounded-[24px] border border-red-200 bg-white/85 p-1.5 shadow-[0_18px_56px_rgba(89,28,28,0.12)] backdrop-blur-md transition-all focus-within:border-red-400 focus-within:bg-white sm:p-2"
+            className="flex w-full items-center gap-2 rounded-full border border-border bg-white p-1.5 pl-4 shadow-card transition duration-300 ease-smooth focus-within:border-primary/50 focus-within:shadow-card-hover sm:p-2 sm:pl-6"
           >
-            <div className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#fff1f1] text-[#d72d2d] sm:h-11 sm:w-11">
-              <Search className="h-5 w-5" />
-            </div>
+            <Search className="h-5 w-5 shrink-0 text-primary" />
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               required
-              placeholder="Find me a date idea under $40, a weekend promo, or something artsy tonight"
-              className="relative z-10 h-10 flex-1 border-0 bg-transparent px-1 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 sm:h-11 sm:text-base"
+              aria-label="Describe the plan you want"
+              placeholder="A date idea under $40, or something artsy tonight"
+              className="h-10 min-w-0 flex-1 text-ellipsis border-0 bg-transparent px-1 text-base shadow-none sm:h-11"
             />
             <Button
               type="submit"
-              className="relative z-10 h-10 shrink-0 rounded-full bg-[#d72d2d] px-3 text-white hover:border-red-900 hover:bg-[#bd2424] sm:h-11 sm:px-5"
+              className="h-10 shrink-0 rounded-full px-3 active:scale-[0.97] sm:h-11 sm:px-5"
             >
-              <span className="hidden sm:inline">Enter</span>
+              <span className="sr-only sm:not-sr-only">Plan it</span>
               <ArrowRight className="h-5 w-5 sm:ml-2" />
             </Button>
           </form>
 
           {categories.length > 1 && (
-          <div className="mt-5 flex gap-2 overflow-x-auto px-1 pb-1 sm:mt-6 sm:flex-wrap sm:justify-center sm:overflow-visible sm:px-0">
-            {categories.map((category) => {
-              const isSelected = selectedCategory === category;
+            <div className="mt-5 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] sm:mt-6 sm:flex-wrap sm:justify-center sm:overflow-visible">
+              {categories.map((category) => {
+                const isSelected = selectedCategory === category;
 
-              return (
-                <button
-                  key={category}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => selectCategory(category)}
-                  className={cn(
-                    "h-9 shrink-0 rounded-full border px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2",
-                    isSelected
-                      ? "border-[#d72d2d] bg-[#d72d2d] text-white shadow-[0_10px_24px_rgba(215,45,45,0.18)]"
-                      : "border-red-100 bg-white/70 text-primary/75 hover:border-red-200 hover:bg-white hover:text-primary"
-                  )}
-                >
-                  {category}
-                </button>
-              );
-            })}
-          </div>
+                return (
+                  <button
+                    key={category}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => selectCategory(category)}
+                    className={cn(
+                      "h-9 shrink-0 rounded-full border px-4 text-sm font-medium transition duration-300 ease-smooth active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                      isSelected
+                        ? "border-primary bg-primary text-white"
+                        : "border-border bg-white/80 text-foreground/80 hover:border-primary/40 hover:bg-white hover:text-foreground"
+                    )}
+                  >
+                    {category}
+                  </button>
+                );
+              })}
+            </div>
           )}
-        </section>
+        </DiscoverSection>
 
-        {allActivities ? (
-        <section className="mx-auto max-w-7xl">
-          <div className="mb-4 flex flex-col gap-2 px-1.5 sm:mb-6 sm:flex-row sm:items-end sm:justify-between sm:px-0">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#d72d2d]">
-                Fresh picks
-              </p>
-              <h1 className="font-serif text-2xl italic text-primary sm:text-4xl">
-                Activities, promos, and little plans
-              </h1>
-            </div>
-            {featuredActivities.length > 0 && (
-            <div className="flex items-center gap-3">
-              <p className="text-sm leading-6 text-muted-foreground">
-                1–{Math.min(visibleCount, featuredActivities.length)} deals
-              </p>
-              <div ref={sortRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setIsSortOpen((o) => !o)}
-                  className={cn(
-                    "flex h-9 items-center gap-1.5 rounded-full border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2",
-                    isSortOpen
-                      ? "border-[#d72d2d] bg-[#d72d2d] text-white"
-                      : "border-red-100 bg-white/70 text-primary/75 hover:border-red-200 hover:bg-white hover:text-primary"
-                  )}
-                >
-                  <ArrowUpDown className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">
-                    {SORT_OPTIONS.find((o) => o.value === sortOrder)?.label ?? "Sort"}
-                  </span>
-                  <span className="sm:hidden">Sort</span>
-                </button>
-                {isSortOpen && (
-                  <div className="absolute left-0 top-11 z-30 min-w-[180px] rounded-xl border border-red-100 bg-[#fffdf8] py-1 shadow-lg sm:left-auto sm:right-0">
-                    {SORT_OPTIONS.map((option) => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        onClick={() => {
-                          setSortOrder(option.value);
-                          setIsSortOpen(false);
-                        }}
-                        className={cn(
-                          "w-full px-4 py-2 text-left text-sm transition-colors hover:bg-red-50",
-                          sortOrder === option.value
-                            ? "font-semibold text-[#d72d2d]"
-                            : "text-primary/80"
-                        )}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+        <div className="mx-auto max-w-7xl">
+          <div className="mb-4 flex min-h-9 items-center justify-between gap-3 px-1.5 sm:mb-6 sm:px-0">
+            <p className="font-serif text-xl italic leading-tight sm:text-3xl">
+              Activities, promos, and little plans
+            </p>
+            {matchingActivities.length > 0 && (
+              <div className="flex shrink-0 items-center gap-3">
+                <p className="hidden text-sm text-muted-foreground sm:block">
+                  {matchingActivities.length} deal{matchingActivities.length === 1 ? "" : "s"}
+                </p>
+                <SortMenu value={sortOrder} onChange={selectSortOrder} />
               </div>
-            </div>
             )}
           </div>
 
-          {featuredActivities.length === 0 ? (
-            <EmptyDeals
-              category={selectedCategory}
-              onShowAll={() => selectCategory("All")}
-            />
+          {matchingActivities.length === 0 ? (
+            <EmptyDeals category={selectedCategory} onShowAll={() => selectCategory("All")} />
+          ) : columnCount === 0 ? (
+            <DiscoverSkeleton />
           ) : (
-          <>
-          <div className="flex items-start gap-2.5 sm:gap-4">
-            {columns.map((column, columnIndex) => (
-              <div key={columnIndex} className="flex min-w-0 flex-1 flex-col gap-2.5 sm:gap-4">
-                {column.map(({ activity, index }) => (
+            <>
+              {/* The key replays the entrance when the list changes. */}
+              <div
+                key={`${selectedCategory}-${sortOrder}`}
+                className="flex items-start gap-2.5 sm:gap-4"
+              >
+                {columns.map((column, columnIndex) => (
                   <div
-                    key={activity.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelectedActivity(activity)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setSelectedActivity(activity);
-                      }
-                    }}
-                    className={cn(
-                      "group w-full rounded-lg border border-red-100 bg-[#fffdf8] p-1.5 text-left shadow-[0_10px_24px_rgba(93,28,28,0.1)] transition-all duration-300 hover:-translate-y-1 hover:rotate-0 hover:border-red-300 hover:shadow-[0_18px_44px_rgba(93,28,28,0.18)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 sm:p-2.5",
-                      activity.noteClass
-                    )}
+                    key={columnIndex}
+                    className="flex min-w-0 flex-1 flex-col gap-2.5 sm:gap-4"
                   >
-                    <div className="relative mb-2 overflow-hidden rounded-md bg-red-50">
-                      <div className={cn("relative w-full", activity.imageClass)}>
-                        <Image
-                          src={activity.image}
-                          alt={activity.title}
-                          fill
-                          sizes="(min-width: 1280px) 22vw, (min-width: 640px) 30vw, 48vw"
-                          className="object-cover transition-transform duration-500 group-hover:scale-105"
-                          priority={index < 3}
-                        />
-                      </div>
-                      <div className="absolute left-2 top-2 rounded-full bg-[#d72d2d] px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm">
-                        {activity.category}
-                      </div>
-                      <button
-                        type="button"
-                        aria-label={isSaved(activity.id) ? `Unsave ${activity.title}` : `Save ${activity.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleSaved(activity.id);
+                    {column.map(({ activity, index }) => (
+                      <DealCard
+                        key={activity.id}
+                        activity={activity}
+                        isSaved={isSaved(activity.id)}
+                        eager={index < EAGER_PHOTOS}
+                        delayMs={Math.min(index % PAGE_SIZE, MAX_STAGGERED_CARDS) * STAGGER_MS}
+                        tiltDeg={TILTS[index % TILTS.length]}
+                        onOpen={() => {
+                          setOpenedActivity(activity);
+                          setIsPanelOpen(true);
                         }}
-                        className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
-                      >
-                        <Heart className={cn("h-4 w-4", isSaved(activity.id) ? "fill-current" : "")} />
-                      </button>
-                      {activity.discount && (
-                        <div className="absolute bottom-2 right-2 max-w-[calc(100%-1rem)] rounded-md bg-white/95 px-2 py-1 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:text-[10px]">
-                          <span className="line-clamp-2">{activity.discount}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="relative space-y-2 px-0.5 pb-0.5 sm:px-1">
-                      <div>
-                        <h2 className="pr-4 font-serif text-base leading-tight text-primary sm:pr-6 sm:text-xl">
-                          {activity.title}
-                        </h2>
-                        <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground sm:text-xs sm:leading-5">
-                          {activity.description}
-                        </p>
-                      </div>
-
-                      <div className="grid gap-1 overflow-hidden text-[11px] leading-tight text-primary/80 sm:text-xs">
-                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                          <Tag className="h-3 w-3 shrink-0 text-[#d72d2d]" />
-                          <span className="truncate">{activity.price}</span>
-                        </div>
-                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                          <Clock className="h-3 w-3 shrink-0 text-[#d72d2d]" />
-                          <span className="truncate">{activity.time}</span>
-                        </div>
-                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                          <MapPin className="h-3 w-3 shrink-0 text-[#d72d2d]" />
-                          <span className="truncate">{activity.location}</span>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1 sm:gap-1.5">
-                        {activity.tags.map((tag) => (
-                          <Badge
-                            key={tag}
-                            variant="outline"
-                            className="border-red-200 bg-white/70 px-1.5 py-0 text-[9px] sm:px-2 sm:text-[10px]"
-                          >
-                            {tag}
-                          </Badge>
-                        ))}
-                      </div>
-                    </div>
+                        onToggleSaved={() => toggleSaved(activity.id)}
+                      />
+                    ))}
                   </div>
                 ))}
               </div>
-            ))}
-          </div>
-          <div ref={sentinelRef} className="h-1" />
-          {isFetching && (
-            <div className="mt-4">
-              <DiscoverSkeleton count={4} showHeader={false} />
-            </div>
+              <div ref={sentinelRef} className="h-1" />
+            </>
           )}
-          </>
-          )}
-        </section>
-        ) : (
-          <DiscoverSkeleton />
-        )}
-      </main>
+        </div>
+      </DiscoverMain>
 
-      <Sheet
-        open={Boolean(selectedActivity)}
-        onOpenChange={(open) => {
-          if (!open) setSelectedActivity(null);
-        }}
-      >
-        <SheetContent
-          side="right"
-          className="w-full overflow-y-auto border-red-100 bg-[#fffdf8] p-0 sm:max-w-xl"
-        >
-          {selectedActivity && (
-            <div>
-              <div className="relative h-80 w-full bg-red-50">
-                <Image
-                  src={selectedActivity.image}
-                  alt={selectedActivity.title}
-                  fill
-                  sizes="(min-width: 640px) 36rem, 100vw"
-                  className="object-cover"
-                />
-                <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-black/55 to-transparent" />
-                <Badge className="absolute bottom-5 left-6 bg-[#d72d2d] text-white">
-                  {selectedActivity.category}
-                </Badge>
-              </div>
-
-              <div className="space-y-6 p-6">
-                <SheetHeader>
-                  <SheetTitle className="font-serif text-4xl italic leading-tight text-primary">
-                    {selectedActivity.title}
-                  </SheetTitle>
-                  <SheetDescription className="text-base leading-7">
-                    {selectedActivity.description}
-                  </SheetDescription>
-                </SheetHeader>
-
-                <div className="grid gap-3 rounded-lg border border-red-100 bg-white/70 p-4 text-sm">
-                  <div className="flex items-center gap-3">
-                    <Tag className="h-4 w-4 text-[#d72d2d]" />
-                    <span>{selectedActivity.price}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <CalendarDays className="h-4 w-4 text-[#d72d2d]" />
-                    <span>{selectedActivity.time}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <MapPin className="h-4 w-4 text-[#d72d2d]" />
-                    <span>{selectedActivity.location}</span>
-                  </div>
-                  {selectedActivity.discount && (
-                    <div className="flex items-center gap-3 font-medium text-[#d72d2d]">
-                      <Sparkles className="h-4 w-4" />
-                      <span>{selectedActivity.discount}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <p className="mb-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                    Best for
-                  </p>
-                  <p className="text-base text-primary">
-                    {selectedActivity.vibe}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  {selectedActivity.tags.map((tag) => (
-                    <Badge
-                      key={tag}
-                      variant="secondary"
-                      className="bg-red-50 text-primary"
-                    >
-                      {tag}
-                    </Badge>
-                  ))}
-                </div>
-
-                <Button
-                  type="button"
-                  onClick={() => planAroundActivity(selectedActivity)}
-                  className="h-12 w-full rounded-full bg-[#d72d2d] text-white hover:border-red-900 hover:bg-[#bd2424]"
-                >
-                  Plan around this
-                  <ArrowRight className="ml-2 h-5 w-5" />
-                </Button>
-              </div>
-            </div>
-          )}
-        </SheetContent>
-      </Sheet>
+      <DealPanel
+        activity={openedActivity}
+        open={isPanelOpen}
+        onClose={() => setIsPanelOpen(false)}
+        onPlan={(activity) =>
+          router.push(buildActivityLoadingHref(buildPlanAroundQuery(activity)))
+        }
+      />
     </>
   );
 }

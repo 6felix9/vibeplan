@@ -1,6 +1,7 @@
 import { unstable_cache } from "next/cache";
 import { getDb } from "@/lib/db";
 import type { HomeActivity } from "@/lib/homeActivities";
+import { getPhotoRatio } from "@/lib/photoRatio";
 
 export type DealRow = {
   id: string;
@@ -44,49 +45,46 @@ export function getActiveDeals() {
   return load(singaporeToday());
 }
 
-export async function getDeals(): Promise<HomeActivity[]> {
-  return (await getActiveDeals()).map(mapDbDealToActivity);
+async function queryActivities(today: string) {
+  return toActivities(await queryActiveDeals(today));
 }
 
-export async function fetchDealsPage(offset: number, limit: number): Promise<HomeActivity[]> {
-  return (await getDeals()).slice(offset, offset + limit);
+const loadCachedActivities = unstable_cache(queryActivities, ["active-activities"], { revalidate: 3600 });
+
+/** Active deals for the home page, newest first. */
+export function getDeals(): Promise<HomeActivity[]> {
+  const load = process.env.NODE_ENV === "development" ? queryActivities : loadCachedActivities;
+  return load(singaporeToday());
 }
 
-export async function getDealCategories(): Promise<string[]> {
-  return Array.from(new Set((await getActiveDeals()).map((deal) => deal.category))).sort();
-}
+/** Shown when a post had no photo. All are square. */
+const stockPhoto = (id: string) =>
+  `https://images.unsplash.com/photo-${id}?auto=format&fit=crop&w=900&h=900&q=80`;
 
-export const mapDbDealToActivity = (deal: DealRow, index: number): HomeActivity => {
-  const imageClasses = ["h-28 sm:h-48", "h-32 sm:h-60", "h-24 sm:h-44", "h-[7.5rem] sm:h-56", "h-36 sm:h-72", "h-24 sm:h-40"];
-  const noteClasses = ["rotate-[-1.5deg]", "rotate-[1deg]", "rotate-[0.5deg]", "rotate-[-0.5deg]", "rotate-[1.5deg]", "rotate-[-1deg]", "rotate-[0.75deg]", "rotate-[-1.25deg]"];
-
-  const imageClass = imageClasses[index % imageClasses.length];
-  const noteClass = noteClasses[index % noteClasses.length];
-
-  const defaultImages: Record<string, string> = {
-    "Food": "https://images.unsplash.com/photo-1557872943-16a5ac26437e?auto=format&fit=crop&w=900&q=80",
-    "Sports": "https://images.unsplash.com/photo-1522163182402-834f871fd851?auto=format&fit=crop&w=900&q=80",
-    "Event": "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=900&q=80",
-    "Culture": "https://images.unsplash.com/photo-1545987796-200677ee1011?auto=format&fit=crop&w=900&q=80",
-    "Shopping": "https://images.unsplash.com/photo-1512909006721-3d6018887383?auto=format&fit=crop&w=900&q=80",
-    "Default": "https://images.unsplash.com/photo-1500534314209-a25ddb2bd429?auto=format&fit=crop&w=900&q=80",
-  };
-
-  const image = deal.image_url || defaultImages[deal.category] || defaultImages["Default"];
-
-  return {
-    id: deal.id,
-    title: deal.title,
-    category: deal.category,
-    description: deal.description ?? "",
-    image,
-    price: deal.price ?? "Free entry",
-    time: deal.time_info ?? "Daily",
-    location: deal.location ?? "Singapore",
-    discount: deal.discount || undefined,
-    vibe: deal.vibe ?? "Tasty, spontaneous, cozy",
-    tags: deal.tags.length ? deal.tags : [deal.category],
-    imageClass,
-    noteClass,
-  };
+const DEFAULT_IMAGE = stockPhoto("1500534314209-a25ddb2bd429");
+const CATEGORY_IMAGES: Record<string, string> = {
+  Food: stockPhoto("1557872943-16a5ac26437e"),
+  Sports: stockPhoto("1522163182402-834f871fd851"),
+  Event: stockPhoto("1489599849927-2ee91cede3ba"),
+  Culture: stockPhoto("1545987796-200677ee1011"),
+  Shopping: stockPhoto("1512909006721-3d6018887383"),
 };
+
+export function toActivities(deals: DealRow[]): Promise<HomeActivity[]> {
+  return Promise.all(
+    deals.map(async (deal) => ({
+      id: deal.id,
+      title: deal.title,
+      category: deal.category,
+      description: deal.description ?? "",
+      image: deal.image_url || CATEGORY_IMAGES[deal.category] || DEFAULT_IMAGE,
+      imageRatio: deal.image_url ? await getPhotoRatio(deal.image_url) : 1,
+      price: deal.price ?? "Free entry",
+      time: deal.time_info ?? "Daily",
+      location: deal.location ?? "Singapore",
+      discount: deal.discount || undefined,
+      vibe: deal.vibe ?? "Tasty, spontaneous, cozy",
+      tags: deal.tags.length ? deal.tags : [deal.category],
+    }))
+  );
+}

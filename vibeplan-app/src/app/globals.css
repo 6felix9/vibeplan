@@ -3,40 +3,6 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
-    --background: #fcfcff;
-    --foreground: 222.2 84% 4.9%;
-
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
-
-    --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-
-    --primary: 220 60% 15%;
-    --primary-foreground: 0 0% 100%;
-
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 220 60% 15%;
-
-    --radius: 0.5rem;
-  }
-}
-
-@layer base {
   html {
     overflow-y: scroll;
   }
@@ -54,16 +20,35 @@
   }
   body {
     @apply text-foreground;
-    background: linear-gradient(135deg, 
-      #f5f3ff 0%,   /* very light purple */
-      #fdf4ff 25%,  /* very light pink */
-      #f0f9ff 50%,  /* very light sky blue */
-      #f0fdf4 75%,  /* very light green */
-      #fdf4ff 100%  /* back to light pink */
-    );
-    background-attachment: fixed;
     min-height: 100vh;
   }
+
+  /* A fixed layer, not background-attachment: fixed, which repaints on every scroll frame. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(135deg,
+      #f6f2ff 0%,
+      #fff1f4 35%,
+      #f3f7ff 70%,
+      #fff4f1 100%
+    );
+  }
+}
+
+/* Entrance for cards and list items. Fills backwards only, so hover transforms work after it.
+   Set --delay to stagger and --tilt to start at an angle. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px) rotate(var(--tilt, 0deg));
+  }
+}
+
+.rise-in {
+  animation: rise-in 650ms cubic-bezier(0.22, 1, 0.36, 1) var(--delay, 0ms) backwards;
 }
 
 @keyframes pulse-border {
@@ -115,4 +100,15 @@
 
 .animate-thinking-step {
   animation: thinking-step 4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise-in {
+    animation: none;
+  }
+
+  .animate-thinking-step {
+    animation: none;
+    opacity: 1 !important;
+  }
 }

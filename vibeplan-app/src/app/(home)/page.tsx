@@ -1,21 +1,22 @@
-import { connection } from "next/server"
-import { Sidebar } from "@/components/Sidebar"
-import { MobileNav } from "@/components/MobileNav"
+import { cookies, headers } from "next/headers"
+import { userAgent } from "next/server"
 import { HomeDiscover } from "@/components/HomeDiscover"
+import { CATEGORY_COOKIE } from "@/lib/categoryCookie"
 import { getDeals } from "@/lib/deals"
+import { createShuffleSeed } from "@/lib/shuffle"
 
 export default async function Home() {
-  // Render per request: builds have no database.
-  await connection();
-  const initialActivities = await getDeals();
-  return (
-    <div className="flex min-h-screen">
-      <Sidebar />
+  // Reading the request also makes this render per request: builds have no database.
+  const [cookieStore, requestHeaders] = await Promise.all([cookies(), headers()]);
+  const isPhone = userAgent({ headers: requestHeaders }).device.type === "mobile";
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <MobileNav />
-        <HomeDiscover initialActivities={initialActivities} />
-      </div>
-    </div>
+  return (
+    <HomeDiscover
+      activities={await getDeals()}
+      shuffleSeed={createShuffleSeed()}
+      initialCategory={cookieStore.get(CATEGORY_COOKIE)?.value ?? null}
+      // Phones always fit two columns, so their cards can show before JavaScript loads.
+      initialColumnCount={isPhone ? 2 : 0}
+    />
   )
 }

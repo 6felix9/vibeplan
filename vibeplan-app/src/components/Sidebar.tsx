@@ -54,15 +54,25 @@ export function Sidebar() {
   const pathname = usePathname();
 
   const isActive = (path: string) => pathname === path;
+  const activeIndex = primaryLinks.findIndex((item) => isActive(item.href));
 
   return (
-    <header className="fixed inset-x-0 top-0 z-50 border-b border-primary/15 bg-white/75 backdrop-blur-xl">
+    <header className="fixed inset-x-0 top-0 z-50 border-b border-border bg-white/95 md:bg-white/85 md:backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex md:flex-1 justify-start">
           <LogoLink />
         </div>
 
-        <nav className="hidden items-center gap-1 md:flex">
+        <nav className="relative hidden grid-cols-3 md:grid">
+          {/* Equal columns, so the highlight slides by its own width. */}
+          <span
+            aria-hidden
+            className={cn(
+              "absolute inset-y-0 left-0 w-1/3 rounded-full bg-primary/10 transition duration-500 ease-smooth motion-reduce:transition-none",
+              activeIndex === -1 && "opacity-0"
+            )}
+            style={{ transform: `translateX(${Math.max(activeIndex, 0) * 100}%)` }}
+          />
           {primaryLinks.map((item) => {
             const Icon = item.icon;
 
@@ -70,11 +80,12 @@ export function Sidebar() {
               <Link
                 key={item.href}
                 href={item.href}
+                aria-current={isActive(item.href) ? "page" : undefined}
                 className={cn(
-                  "inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium transition-all hover:bg-primary/10",
+                  "relative inline-flex h-10 items-center justify-center gap-2 rounded-full px-5 text-sm font-medium transition-colors duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isActive(item.href)
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-primary/75"
+                    ? "text-primary-dark"
+                    : "text-foreground/75 hover:text-primary-dark"
                 )}
               >
                 <Icon className="h-4 w-4" />
@@ -89,10 +100,10 @@ export function Sidebar() {
             <Link
               href="/profile"
               className={cn(
-                "inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium transition-all hover:bg-primary/10",
+                "inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium transition-colors duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 isActive("/profile")
-                  ? "bg-primary text-primary-foreground"
-                  : "text-primary/75"
+                  ? "bg-primary/10 text-primary-dark"
+                  : "text-foreground/75 hover:text-primary-dark"
               )}
             >
               <User className="h-4 w-4" />
@@ -124,7 +135,7 @@ export function Sidebar() {
                   return (
                     <Link key={item.href} href={item.href}>
                       <Button
-                        variant={isActive(item.href) ? "default" : "ghost"}
+                        variant={isActive(item.href) ? "secondary" : "ghost"}
                         className="w-full justify-start rounded-full"
                         onClick={() => setMobileOpen(false)}
                       >
@@ -135,11 +146,11 @@ export function Sidebar() {
                   );
                 })}
 
-                <div className="my-3 h-px bg-primary/15" />
+                <div className="my-3 h-px bg-border" />
 
                 <Link href="/profile">
                   <Button
-                    variant={isActive("/profile") ? "default" : "ghost"}
+                    variant={isActive("/profile") ? "secondary" : "ghost"}
                     className="w-full justify-start rounded-full"
                     onClick={() => setMobileOpen(false)}
                   >

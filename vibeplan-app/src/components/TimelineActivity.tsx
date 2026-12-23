@@ -100,7 +100,7 @@ export function TimelineActivity({
         <div className="mb-2 sm:mb-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
-              <h3 className="text-base sm:text-lg font-semibold text-primary">
+              <h3 className="text-base sm:text-lg font-semibold text-foreground">
                 {activity.time}
               </h3>
               <h4 className="text-lg sm:text-xl font-serif mt-1 mb-2">

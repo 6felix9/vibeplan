@@ -10,6 +10,8 @@
 - The `price` values (`"Free"`, `"1-for-1"`, `"Not Applicable"`, …) are set by the scraper. Treat them as a contract and don't parse them loosely.
 - Search is hybrid (BM25 + embeddings, merged by rank) and runs only on the server. Queries and stored deals must use the same embedding model (`bge-m3`).
 - Deals past `expires_on` are hidden from the home page, search and swaps, never deleted: saved deals still reference them.
+- Deal photos are posters with text on them, so never crop them. The server reads each photo's proportions from its first 32 bytes (`photoRatio.ts`), so cards have their final height before the photo loads.
+- `primary` (red) is the only accent color: actions, prices and selected states. Text is `foreground`. Use these tokens, not hex values.
 - The browser never talks to the database. Saved deals and history go through `/api/saved` and `/api/history`, scoped by session ID.
 
 ## Deployment Conventions

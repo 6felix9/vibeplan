@@ -15,7 +15,6 @@ src/
 │   ├── saved/                Saved activities
 │   ├── history/              Past itineraries
 │   ├── profile/              User profile
-│   ├── about/                About page
 │   └── api/
 │       ├── itinerary/        POST — generates an itinerary via RAG
 │       ├── itinerary/swap/   POST — swaps a single itinerary activity

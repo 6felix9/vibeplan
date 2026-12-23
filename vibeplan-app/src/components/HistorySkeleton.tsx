@@ -6,7 +6,7 @@ export function HistorySkeleton() {
       {Array.from({ length: 5 }).map((_, index) => (
         <article
           key={index}
-          className="relative overflow-hidden rounded-lg border border-red-100 bg-[#fffdf8] shadow-[0_8px_20px_rgba(93,28,28,0.04)]"
+          className="relative overflow-hidden rounded-lg border border-border bg-white shadow-card"
         >
           <div className="p-6">
             <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
@@ -31,7 +31,7 @@ export function HistorySkeleton() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-col gap-4 border-t border-red-100/50 pt-4 md:items-end md:border-t-0 md:pl-6 md:pt-0">
+              <div className="flex shrink-0 flex-col gap-4 border-t border-border pt-4 md:items-end md:border-t-0 md:pl-6 md:pt-0">
                 <div className="flex flex-col gap-1.5 md:items-end">
                   <Skeleton className="h-4 w-24" />
                   <Skeleton className="h-4 w-36" />
