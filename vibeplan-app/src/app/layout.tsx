@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Instrument_Sans, Instrument_Serif } from "next/font/google";
 // MAP PAUSED: import "mapbox-gl/dist/mapbox-gl.css";
 import "./globals.css";
+import { Sidebar } from "@/components/Sidebar";
 
 const instrumentSans = Instrument_Sans({
   subsets: ["latin"],
@@ -32,7 +33,8 @@ export default function RootLayout({
       <body
         className={`${instrumentSans.variable} ${instrumentSerif.variable} font-sans antialiased`}
       >
-        {children}
+        <Sidebar />
+        <div className="pt-16">{children}</div>
       </body>
     </html>
   );

@@ -3,6 +3,8 @@ import tailwindcssAnimate from "tailwindcss-animate"
 
 const config = {
   darkMode: ["class"],
+  // Touch screens keep :hover after a tap, which would leave cards lifted.
+  future: { hoverOnlyWhenSupported: true },
   content: [
     './pages/**/*.{ts,tsx}',
     './components/**/*.{ts,tsx}',
@@ -20,39 +22,48 @@ const config = {
     },
     extend: {
       colors: {
-        border: "hsl(214.3 31.8% 91.4%)",
-        input: "hsl(214.3 31.8% 91.4%)",
-        ring: "hsl(220 60% 15%)",
-        background: "#fcfcff",
-        foreground: "hsl(222.2 84% 4.9%)",
+        // One accent: `primary` is for actions, prices and selected states. Text is `foreground`.
+        border: "hsl(350 35% 91%)",
+        input: "hsl(350 35% 91%)",
+        ring: "#d72d2d",
+        background: "#fffcfc",
+        foreground: "hsl(220 60% 15%)", // navy ink
         primary: {
-          DEFAULT: "hsl(220 60% 15%)", // Very dark navy blue
+          DEFAULT: "#d72d2d",
+          dark: "#b82020", // hover, and small text on a tinted background
           foreground: "hsl(0 0% 100%)",
         },
         secondary: {
-          DEFAULT: "hsl(210 40% 96.1%)",
-          foreground: "hsl(222.2 47.4% 11.2%)",
+          DEFAULT: "hsl(350 60% 96.5%)",
+          foreground: "hsl(220 60% 15%)",
         },
         destructive: {
-          DEFAULT: "hsl(0 84.2% 60.2%)",
-          foreground: "hsl(210 40% 98%)",
+          DEFAULT: "#b82020",
+          foreground: "hsl(0 0% 100%)",
         },
         muted: {
-          DEFAULT: "hsl(210 40% 96.1%)",
-          foreground: "hsl(215.4 16.3% 46.9%)",
+          DEFAULT: "hsl(350 45% 95.5%)",
+          foreground: "hsl(220 16% 42%)",
         },
         accent: {
-          DEFAULT: "hsl(210 40% 96.1%)",
-          foreground: "hsl(222.2 47.4% 11.2%)",
+          DEFAULT: "hsl(350 60% 96.5%)",
+          foreground: "hsl(220 60% 15%)",
         },
         popover: {
           DEFAULT: "hsl(0 0% 100%)",
-          foreground: "hsl(222.2 84% 4.9%)",
+          foreground: "hsl(220 60% 15%)",
         },
         card: {
           DEFAULT: "hsl(0 0% 100%)",
-          foreground: "hsl(222.2 84% 4.9%)",
+          foreground: "hsl(220 60% 15%)",
         },
+      },
+      boxShadow: {
+        card: "0 1px 2px rgba(93,28,28,0.05), 0 8px 24px -8px rgba(93,28,28,0.12)",
+        "card-hover": "0 2px 4px rgba(93,28,28,0.05), 0 20px 40px -12px rgba(93,28,28,0.22)",
+      },
+      transitionTimingFunction: {
+        smooth: "cubic-bezier(0.22, 1, 0.36, 1)",
       },
       backgroundImage: {
         'gradient-accent': 'linear-gradient(135deg, #ec4899 0%, #a855f7 50%, #10b981 100%)',

@@ -146,7 +146,7 @@ function LoadingContent() {
   ]
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+    <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center p-4">
       <div className="text-center space-y-8 max-w-2xl w-full">
         {/* Main Loading Text */}
         <div className="space-y-4">
@@ -187,7 +187,7 @@ function LoadingContent() {
 
 export default function LoadingPage() {
   return (
-    <Suspense fallback={<div className="flex min-h-screen items-center justify-center"><p>Loading...</p></div>}>
+    <Suspense fallback={<div className="flex min-h-[calc(100vh-4rem)] items-center justify-center"><p>Loading...</p></div>}>
       <LoadingContent />
     </Suspense>
   )

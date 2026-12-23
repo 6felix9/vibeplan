@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 import { getDb } from "@/lib/db";
-import { mapDbDealToActivity, singaporeToday, type DealRow } from "@/lib/deals";
+import { singaporeToday, toActivities, type DealRow } from "@/lib/deals";
 import type { SavedDeal } from "@/lib/homeActivities";
 
 export const runtime = "nodejs";
@@ -45,9 +45,10 @@ export async function GET(request: Request) {
       where s.session_id = ${sessionId}
       order by s.created_at desc, d.id`;
 
-    const saved: SavedDeal[] = rows.map((row, index) => ({
-      ...mapDbDealToActivity(row as DealRow, index),
-      expired: row.expired,
+    const activities = await toActivities(rows as DealRow[]);
+    const saved: SavedDeal[] = activities.map((activity, index) => ({
+      ...activity,
+      expired: rows[index].expired,
     }));
     return NextResponse.json({ saved });
   } catch (error) {
