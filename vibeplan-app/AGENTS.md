@@ -12,7 +12,8 @@
 - Deals past `expires_on` are hidden from the home page, search and swaps, never deleted: saved deals still reference them.
 - Deal photos are posters with text on them, so never crop them. The server reads each photo's proportions from its first 32 bytes (`photoRatio.ts`), so cards have their final height before the photo loads.
 - `primary` (red) is the only accent color: actions, prices and selected states. Text is `foreground`. Use these tokens, not hex values.
-- The browser never talks to the database. Saved deals and history go through `/api/saved` and `/api/history`, scoped by session ID.
+- The browser never talks to the database. There are no accounts: the Saved and History pages show what everyone saved and planned.
+- The session ID is an anonymous ID per browser. It is used for that browser's hearts, deleting its own plans and the daily limit. Never return anyone's session ID: it is all that is needed to delete their data. Never return the `query` people typed either.
 
 ## Deployment Conventions
 - Deployed on Vercel. Full setup is in [`../DEPLOYMENT.md`](../DEPLOYMENT.md).

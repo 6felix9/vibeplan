@@ -12,13 +12,12 @@ src/
 │   ├── (home)/page.tsx       Discover home (server component, cached deals)
 │   ├── loading/              Itinerary generation loading page
 │   ├── results/              Itinerary results page
-│   ├── saved/                Saved activities
-│   ├── history/              Past itineraries
-│   ├── profile/              User profile
+│   ├── saved/                Deals saved by everyone
+│   ├── history/              Plans made by everyone
 │   └── api/
 │       ├── itinerary/        POST — generates an itinerary via RAG
 │       ├── itinerary/swap/   POST — swaps a single itinerary activity
-│       └── history/          GET — fetches saved itinerary history
+│       └── history/          GET — everyone's latest plans; DELETE — removes your own
 ├── components/               UI components (HomeDiscover, Sidebar, etc.)
 └── lib/
     ├── deals.ts              Fetches + caches deals (1 hour, production only)

@@ -28,7 +28,7 @@ import type {
 type HistoryRow = {
   id: string;
   created_at: string;
-  query: string;
+  isMine: boolean;
   itinerary: Itinerary;
   constraints: ItineraryConstraints | null;
   retrieval_mode: ItineraryApiResponse["retrievalMode"];
@@ -113,7 +113,7 @@ export default function HistoryPage() {
       itinerary: item.itinerary,
       constraints:
         item.constraints ?? {
-          query: item.query,
+          query: "",
           budget: null,
           area: item.area,
           date: null,
@@ -132,16 +132,10 @@ export default function HistoryPage() {
   return (
     <main className="mx-auto w-full max-w-7xl px-4 pb-14 pt-6 sm:px-6 md:px-10">
       <div className="mb-8 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-serif text-3xl italic sm:text-5xl">
-            Previously planned itineraries
-          </h1>
-        </div>
-        {!isLoading && !(error && historyList.length === 0) && (
-          <p className="max-w-sm text-sm leading-6 text-muted-foreground">
-            {historyList.length} past plan{historyList.length === 1 ? "" : "s"} generated.
-          </p>
-        )}
+        <h1 className="font-serif text-3xl italic sm:text-5xl">Plans people have made</h1>
+        <p className="max-w-sm text-sm leading-6 text-muted-foreground">
+          The latest itineraries from everyone.
+        </p>
       </div>
 
       {error && (
@@ -222,17 +216,19 @@ export default function HistoryPage() {
                         }}
                         className="rounded-full"
                       >
-                        View Plan
+                        View plan
                         <ArrowRight className="ml-2 h-4 w-4" />
                       </Button>
-                      <button
-                        type="button"
-                        aria-label={`Delete itinerary ${item.title}`}
-                        onClick={(e) => handleDelete(item.id, e)}
-                        className="rounded-full p-2 text-muted-foreground transition-colors hover:bg-primary/[0.06] hover:text-primary"
-                      >
-                        <Trash2 className="h-4.5 w-4.5" />
-                      </button>
+                      {item.isMine && (
+                        <button
+                          type="button"
+                          aria-label={`Delete itinerary ${item.title}`}
+                          onClick={(e) => handleDelete(item.id, e)}
+                          className="rounded-full p-2 text-muted-foreground transition-colors hover:bg-primary/[0.06] hover:text-primary"
+                        >
+                          <Trash2 className="h-4.5 w-4.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -246,15 +242,15 @@ export default function HistoryPage() {
             <History className="h-7 w-7" />
           </div>
           <h2 className="font-serif text-2xl italic">
-            No planned itineraries yet
+            No plans yet
           </h2>
           <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-            Plans you generate on Discover will show up here to revisit later.
+            Plans made on Discover show up here for everyone.
           </p>
           <Button asChild className="mt-5 rounded-full">
             <Link href="/">
               <Compass className="mr-2 h-4 w-4" />
-              Plan Your First Trip
+              Make the first plan
             </Link>
           </Button>
         </div>
