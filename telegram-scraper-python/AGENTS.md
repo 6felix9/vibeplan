@@ -12,12 +12,11 @@
 - Expiry: `expires_on` is the last valid date in the post, worked out from the post date in Singapore time. Without a usable date it is the post date + 14 days for limited stock, else + 30 days. Never delete expired deals: the app hides them by `expires_on`, saved deals reference them, and a deleted post could be imported again.
 - Progress: a run reads the posts after the channel's newest saved `message_id`, oldest first, up to 200. Posts older than 45 days are ignored. On a temporary failure it stops that channel at the failed post and the next run resumes there, so never save a post newer than one that failed. Skipped posts leave no row and may be read again.
 - Embeddings use `bge-m3` on SoCLaaS because the app embeds queries with it. `build_embedding_text` must match `embeddingText` in `vibeplan-app/scripts/embed-deals.mjs`. A deal is still saved if its embedding fails.
-- `image_url` is always null for now: there is no image storage, and the app shows a category image.
+- `image_url` is the post's photo or link preview, shrunk to WebP in the public `deal-photos` bucket on Neon Object Storage. Null means no photo, and the app shows a category image. A deal is still saved if its photo fails. Files are named after their content, never after the deal id, because the id of a private channel's deal contains the invite hash.
 
 ## Deployment Conventions
 - Runs only as the GitHub Actions cron job (`.github/workflows/scrape.yml`, once a day, 7:17 AM in Singapore). It is not a long-running service. The run fails (non-zero exit) if any channel failed, after finishing the others.
 - The Telegram session is restored from a base64 secret in CI. Creating a new session needs an interactive phone and OTP login on a local machine.
-- After every run, it POSTs to the app's `/api/revalidate` with `REVALIDATE_SECRET`. That secret must match the Vercel env var.
 - Run `backfill-embeddings` by hand after an embedding failure or a change of embedding model, and `backfill-coordinates` after changing the geocoding logic.
 
 ## Others

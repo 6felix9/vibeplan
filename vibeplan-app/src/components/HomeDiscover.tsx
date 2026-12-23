@@ -118,6 +118,35 @@ function packColumns(activities: HomeActivity[], columnCount: number) {
   return columns.map((column) => column.items);
 }
 
+function EmptyDeals({ category, onShowAll }: { category: string; onShowAll: () => void }) {
+  const isFiltered = category !== "All";
+
+  return (
+    <div className="rounded-lg border border-dashed border-red-200 bg-white/70 px-6 py-14 text-center sm:py-20">
+      <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#fff1f1] text-[#d72d2d]">
+        <Tag className="h-5 w-5" />
+      </div>
+      <h2 className="font-serif text-2xl italic text-primary">
+        {isFiltered ? `No ${category} deals right now` : "No deals right now"}
+      </h2>
+      <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">
+        {isFiltered
+          ? "Try another category, or browse everything."
+          : "New deals are added every day. Check back soon."}
+      </p>
+      {isFiltered && (
+        <Button
+          type="button"
+          onClick={onShowAll}
+          className="mt-5 rounded-full bg-[#d72d2d] px-5 text-white hover:bg-[#bd2424]"
+        >
+          Show all deals
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function HomeDiscover({ initialActivities }: { initialActivities: HomeActivity[] }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -314,6 +343,7 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
             </Button>
           </form>
 
+          {categories.length > 1 && (
           <div className="mt-5 flex gap-2 overflow-x-auto px-1 pb-1 sm:mt-6 sm:flex-wrap sm:justify-center sm:overflow-visible sm:px-0">
             {categories.map((category) => {
               const isSelected = selectedCategory === category;
@@ -336,6 +366,7 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
               );
             })}
           </div>
+          )}
         </section>
 
         {allActivities ? (
@@ -349,6 +380,7 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
                 Activities, promos, and little plans
               </h1>
             </div>
+            {featuredActivities.length > 0 && (
             <div className="flex items-center gap-3">
               <p className="text-sm leading-6 text-muted-foreground">
                 1–{Math.min(visibleCount, featuredActivities.length)} deals
@@ -394,8 +426,16 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
                 )}
               </div>
             </div>
+            )}
           </div>
 
+          {featuredActivities.length === 0 ? (
+            <EmptyDeals
+              category={selectedCategory}
+              onShowAll={() => selectCategory("All")}
+            />
+          ) : (
+          <>
           <div className="flex items-start gap-2.5 sm:gap-4">
             {columns.map((column, columnIndex) => (
               <div key={columnIndex} className="flex min-w-0 flex-1 flex-col gap-2.5 sm:gap-4">
@@ -437,13 +477,13 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
                           e.stopPropagation();
                           toggleSaved(activity.id);
                         }}
-                        className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/92 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
+                        className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
                       >
                         <Heart className={cn("h-4 w-4", isSaved(activity.id) ? "fill-current" : "")} />
                       </button>
                       {activity.discount && (
-                        <div className="absolute bottom-2 right-2 max-w-[78%] rounded-full bg-white/92 px-2 py-0.5 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:max-w-none sm:text-[10px]">
-                          {activity.discount}
+                        <div className="absolute bottom-2 right-2 max-w-[calc(100%-1rem)] rounded-md bg-white/95 px-2 py-1 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:text-[10px]">
+                          <span className="line-clamp-2">{activity.discount}</span>
                         </div>
                       )}
                     </div>
@@ -495,6 +535,8 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
             <div className="mt-4">
               <DiscoverSkeleton count={4} showHeader={false} />
             </div>
+          )}
+          </>
           )}
         </section>
         ) : (

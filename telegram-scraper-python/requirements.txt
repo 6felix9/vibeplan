@@ -5,3 +5,5 @@ openai
 pydantic
 tenacity
 requests
+boto3
+pillow

@@ -88,7 +88,7 @@ export default function SavedPage() {
                       {activity.category}
                     </Badge>
                     {activity.expired && (
-                      <Badge className="absolute bottom-3 left-3 bg-white/92 text-[#d72d2d]">
+                      <Badge className="absolute bottom-3 left-3 bg-white/95 text-[#d72d2d]">
                         Expired
                       </Badge>
                     )}
@@ -96,7 +96,7 @@ export default function SavedPage() {
                       type="button"
                       aria-label={`Unsave ${activity.title}`}
                       onClick={() => toggleSaved(activity.id)}
-                      className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/92 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
+                      className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
                     >
                       <Heart className="h-4 w-4 fill-current" />
                     </button>

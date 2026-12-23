@@ -31,11 +31,6 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
    │  deals table                     │
    │  pgvector embeddings             │  ◄── written here
    └──────────────────────────────────┘
-         │
-         ▼
-   POST /api/revalidate
-   (bust the home page cache
-    so new deals appear live)
 
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -45,7 +40,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
  / (home page)
  ┌──────────────────────────────────┐
  │  deal catalogue                  │  ◄── Neon read
- │  cached 1h, busted by scraper    │
+ │  cached 1h                       │
  └──────────────────────────────────┘
 
  User types a query
@@ -133,7 +128,7 @@ To add a new channel, append to `TARGET_CHANNELS` — bare username for public c
 
 ## Origin
 
-This project is adapted from a [Cursor hackathon](https://github.com/cursor-hackathon-19ju) project, then extended into the current monorepo with a live Telegram scraper, RAG on Neon Postgres, and automated cache revalidation.
+This project is adapted from a [Cursor hackathon](https://github.com/cursor-hackathon-19ju) project, then extended into the current monorepo with a live Telegram scraper and RAG on Neon Postgres.
 
 ## License
 
