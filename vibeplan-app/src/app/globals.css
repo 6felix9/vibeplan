@@ -38,7 +38,15 @@
 
 @layer base {
   html {
-    scrollbar-gutter: stable;
+    overflow-y: scroll;
+  }
+
+  /* The scrollbar above always stays, so undo what Radix does to hide it when a
+     panel opens: its margin shifts the page and its overflow unsticks the nav.
+     Radix still blocks wheel and touch scrolling behind the panel. */
+  html body[data-scroll-locked] {
+    margin-right: 0 !important;
+    overflow: visible !important;
   }
 
   * {

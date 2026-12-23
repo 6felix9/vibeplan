@@ -32,12 +32,12 @@ export function DiscoverSkeleton({ count = 8, showHeader = true }: { count?: num
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 items-start">
+      <div className="columns-2 gap-2.5 sm:columns-3 sm:gap-4 xl:columns-4">
         {Array.from({ length: count }).map((_, i) => (
           <div
             key={i}
             className={cn(
-              "w-full rounded-lg border border-red-100 bg-[#fffdf8] p-1.5 sm:p-2.5",
+              "mb-2.5 w-full break-inside-avoid rounded-lg border border-red-100 bg-[#fffdf8] p-1.5 sm:mb-4 sm:p-2.5",
               NOTE_CLASSES[i % NOTE_CLASSES.length]
             )}
           >
