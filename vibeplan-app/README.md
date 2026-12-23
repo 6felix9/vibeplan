@@ -41,7 +41,7 @@ npm install
 npm run dev        # http://localhost:3000
 ```
 
-Copy `.env.example` to `.env.local` and fill in your Neon and Mapbox credentials. The itinerary agent and search embeddings both run on SoCLaaS with `SOCLAAS_API_KEY`. Without it, itineraries are built in code from keyword search results; without `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` the itinerary map shows a setup fallback.
+Copy `.env.example` to `.env.local` and fill in your Neon credentials. The itinerary agent and search embeddings both run on SoCLaaS with `SOCLAAS_API_KEY`. Without it, itineraries are built in code from keyword search results. The Mapbox itinerary map is paused: its code is commented out and marked `MAP PAUSED`.
 
 ## RAG setup
 

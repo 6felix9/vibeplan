@@ -4,15 +4,16 @@ export const dynamic = "force-dynamic";
 
 import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, ArrowLeft, ChevronDown, ChevronUp, Clock, DollarSign, Loader2, Map, MapPin, RefreshCw, Sparkles, Tag } from "lucide-react";
+import { AlertCircle, ArrowLeft, ChevronDown, ChevronUp, Clock, DollarSign, Loader2, MapPin, RefreshCw, Sparkles, Tag } from "lucide-react";
 import { Sidebar } from "@/components/Sidebar";
 import { MobileNav } from "@/components/MobileNav";
 import { TimelineActivity } from "@/components/TimelineActivity";
-import { ItineraryMap } from "@/components/ItineraryMap";
+// MAP PAUSED: also restore the `Map` icon in the lucide-react import above.
+// import { ItineraryMap } from "@/components/ItineraryMap";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+// import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   buildMatchSignals,
@@ -166,7 +167,7 @@ function BudgetBreakdown({
 
 function ResultsContent({ payload }: { payload: ResultsPayload }) {
   const router = useRouter();
-  const [mapOpen, setMapOpen] = useState(false);
+  // MAP PAUSED: const [mapOpen, setMapOpen] = useState(false);
   const [itinerary, setItinerary] = useState(payload.itinerary);
   const [activeActivityId, setActiveActivityId] = useState<number | null>(null);
   const [swappingId, setSwappingId] = useState<number | null>(null);
@@ -174,12 +175,13 @@ function ResultsContent({ payload }: { payload: ResultsPayload }) {
   const constraints = payload.constraints;
   const signals = itinerary.matchSignals ?? buildMatchSignals(itinerary, constraints);
 
-  const selectActivity = (activityId: number) => {
-    setActiveActivityId(activityId);
-    document
-      .getElementById(`timeline-activity-${activityId}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
-  };
+  // MAP PAUSED
+  // const selectActivity = (activityId: number) => {
+  //   setActiveActivityId(activityId);
+  //   document
+  //     .getElementById(`timeline-activity-${activityId}`)
+  //     ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  // };
 
   const handleSwap = async (activity: Activity, preference: SwapPreference) => {
     setSwappingId(activity.id);
@@ -243,6 +245,7 @@ function ResultsContent({ payload }: { payload: ResultsPayload }) {
               <span className="hidden sm:inline">Refine Search</span>
             </Button>
 
+            {/* MAP PAUSED
             <Sheet open={mapOpen} onOpenChange={setMapOpen}>
               <SheetTrigger asChild>
                 <Button variant="outline" className="ml-auto shrink-0 lg:hidden">
@@ -260,9 +263,11 @@ function ResultsContent({ payload }: { payload: ResultsPayload }) {
                 </div>
               </SheetContent>
             </Sheet>
+            */}
           </div>
 
-          <div className="grid grid-cols-1 gap-6 md:gap-8 lg:gap-16 lg:grid-cols-[1fr_minmax(450px,45%)]">
+          {/* MAP PAUSED: two-column classes were "grid grid-cols-1 gap-6 md:gap-8 lg:gap-16 lg:grid-cols-[1fr_minmax(450px,45%)]" */}
+          <div className="mx-auto max-w-3xl">
             <div>
               <h1 className="mb-3 font-serif text-xl italic leading-tight sm:mb-4 sm:text-2xl md:mb-6 md:text-4xl lg:text-5xl">
                 {itinerary.title}
@@ -363,6 +368,7 @@ function ResultsContent({ payload }: { payload: ResultsPayload }) {
               </div>
             </div>
 
+            {/* MAP PAUSED
             <div className="hidden lg:block">
               <div className="fixed bottom-8 right-8 top-24 z-10 w-[min(45vw,720px)]">
                 <Card className="h-full overflow-hidden">
@@ -378,6 +384,7 @@ function ResultsContent({ payload }: { payload: ResultsPayload }) {
                 </Card>
               </div>
             </div>
+            */}
           </div>
         </main>
       </div>

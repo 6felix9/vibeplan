@@ -15,7 +15,7 @@ This monorepo deploys two services: the **Next.js app** to Vercel and the **Tele
    | `DATABASE_URL` | yes | Neon pooled connection string |
    | `SOCLAAS_API_KEY` | yes | Itinerary agent and search embeddings |
    | `SOCLAAS_MODEL` | optional | Defaults to `muse-glimmer-1.5` |
-   | `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` | yes | Public Mapbox token for itinerary maps |
+   | `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` | no | Public Mapbox token for itinerary maps (map paused, not used for now) |
    | `REVALIDATE_SECRET` | yes | A random secret string — must match the GitHub secret |
 
 4. **(Optional) Skip rebuilds on scraper-only pushes** — under Settings → Git → Ignored Build Step, set the command to:

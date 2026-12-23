@@ -75,7 +75,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
                       │
                       ▼
             /results page
-            (save, swap stops, view map)
+            (save, swap stops)
 ```
 
 ## How the hybrid RAG works
