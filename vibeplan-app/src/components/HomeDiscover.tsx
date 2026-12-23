@@ -477,13 +477,13 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
                           e.stopPropagation();
                           toggleSaved(activity.id);
                         }}
-                        className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/92 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
+                        className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
                       >
                         <Heart className={cn("h-4 w-4", isSaved(activity.id) ? "fill-current" : "")} />
                       </button>
                       {activity.discount && (
-                        <div className="absolute bottom-2 right-2 max-w-[78%] rounded-full bg-white/92 px-2 py-0.5 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:max-w-none sm:text-[10px]">
-                          {activity.discount}
+                        <div className="absolute bottom-2 right-2 max-w-[calc(100%-1rem)] rounded-md bg-white/95 px-2 py-1 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:text-[10px]">
+                          <span className="line-clamp-2">{activity.discount}</span>
                         </div>
                       )}
                     </div>
