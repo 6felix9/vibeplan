@@ -17,7 +17,6 @@
 ## Deployment Conventions
 - Runs only as the GitHub Actions cron job (`.github/workflows/scrape.yml`, once a day, 7:17 AM in Singapore). It is not a long-running service. The run fails (non-zero exit) if any channel failed, after finishing the others.
 - The Telegram session is restored from a base64 secret in CI. Creating a new session needs an interactive phone and OTP login on a local machine.
-- After every run, it POSTs to the app's `/api/revalidate` with `REVALIDATE_SECRET`. That secret must match the Vercel env var.
 - Run `backfill-embeddings` by hand after an embedding failure or a change of embedding model, and `backfill-coordinates` after changing the geocoding logic.
 
 ## Others

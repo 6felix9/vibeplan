@@ -19,20 +19,17 @@ src/
 │   └── api/
 │       ├── itinerary/        POST — generates an itinerary via RAG
 │       ├── itinerary/swap/   POST — swaps a single itinerary activity
-│       ├── history/          GET — fetches saved itinerary history
-│       └── revalidate/       POST — busts the deals cache on demand
+│       └── history/          GET — fetches saved itinerary history
 ├── components/               UI components (HomeDiscover, Sidebar, etc.)
 └── lib/
-    ├── deals.ts              Fetches + caches deals (unstable_cache, tag "deals")
+    ├── deals.ts              Fetches + caches deals (1 hour, production only)
     ├── itinerary/            RAG pipeline (repository, pipeline, types)
     └── hooks/                Client-side hooks (useSavedActivities)
 ```
 
-## Deals cache and revalidation
+## Deals cache
 
-Deals are cached server-side for 1 hour (`src/lib/deals.ts`, `revalidate: 3600`, tag `"deals"`). When the scraper inserts new deals it calls `POST /api/revalidate`, which calls `revalidateTag("deals")` and causes the next page load to fetch fresh data immediately — no wait for the timer.
-
-`REVALIDATE_SECRET` must be set on the server; the scraper sends it as `Authorization: Bearer <secret>`.
+In production the deals list is cached server-side for 1 hour (`src/lib/deals.ts`), so new deals can take that long to appear. In development it is read from Neon every time.
 
 ## Local setup
 

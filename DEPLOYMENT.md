@@ -1,6 +1,6 @@
 # VibePlan Deployment
 
-This monorepo deploys two services: the **Next.js app** to Vercel and the **Telegram scraper** as a GitHub Actions cron job. Both share Neon Postgres as the data store and coordinate cache revalidation via a shared secret.
+This monorepo deploys two services: the **Next.js app** to Vercel and the **Telegram scraper** as a GitHub Actions cron job. Both share Neon Postgres as the data store.
 
 ---
 
@@ -16,7 +16,6 @@ This monorepo deploys two services: the **Next.js app** to Vercel and the **Tele
    | `SOCLAAS_API_KEY` | yes | Itinerary agent and search embeddings |
    | `SOCLAAS_MODEL` | optional | Defaults to `muse-glimmer-1.5` |
    | `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` | no | Public Mapbox token for itinerary maps (map paused, not used for now) |
-   | `REVALIDATE_SECRET` | yes | A random secret string — must match the GitHub secret |
 
 4. **(Optional) Skip rebuilds on scraper-only pushes** — under Settings → Git → Ignored Build Step, set the command to:
    ```
@@ -44,8 +43,6 @@ Go to **Settings → Secrets and variables → Actions** and add:
 | `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Neon Object Storage settings of the production branch (see below). Without them, deals are saved without photos |
 | `ONEMAP_API_EMAIL` | OneMap account email (see below) |
 | `ONEMAP_API_PASSWORD` | OneMap account password |
-| `REVALIDATE_URL` | `https://<your-app>.vercel.app/api/revalidate` |
-| `REVALIDATE_SECRET` | Same value as the Vercel env var |
 
 ### Deal photos
 
@@ -95,20 +92,7 @@ If some deals were saved without an embedding, fill them in with `python scrape_
 
 ---
 
-## 4. Cache revalidation flow
-
-After a successful scrape run that inserted new deals, the scraper automatically calls:
-
-```
-POST https://<app>.vercel.app/api/revalidate
-Authorization: Bearer <REVALIDATE_SECRET>
-```
-
-This calls `revalidateTag("deals")` in Next.js, causing the next page load to fetch fresh data from Neon instead of serving the 1-hour cached version.
-
----
-
-## 5. Verification
+## 4. Verification
 
 ```bash
 # App
@@ -118,5 +102,5 @@ npm run lint
 ```
 
 - Trigger the scrape workflow manually via **Actions → Scrape deals → Run workflow**.
-- After it completes, visit the Vercel URL and confirm new deals appear on the home page.
+- After it completes, visit the Vercel URL and confirm new deals appear on the home page. The deals list is cached, so this can take up to an hour.
 - Verify `/loading → /results` produces an itinerary, and that it then appears on `/history`.

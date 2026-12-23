@@ -24,24 +24,24 @@ export function singaporeToday() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Singapore" });
 }
 
-// No embeddings here: Next refuses to cache items over 2 MB. The date is part of the cache
+async function queryActiveDeals(today: string) {
+  const rows = await getDb()`
+    select id, title, category, description, image_url, price, time_info, location,
+      discount, vibe, tags, source_link, lat, lng
+    from deals
+    where expires_on is null or expires_on >= ${today}::date
+    order by posted_at desc nulls last, created_at desc, id`;
+  return rows as DealRow[];
+}
+
+// No embeddings above: Next refuses to cache items over 2 MB. The date is part of the cache
 // key, so expired deals drop out at midnight rather than up to an hour later.
-const loadActiveDeals = unstable_cache(
-  async (today: string) => {
-    const rows = await getDb()`
-      select id, title, category, description, image_url, price, time_info, location,
-        discount, vibe, tags, source_link, lat, lng
-      from deals
-      where expires_on is null or expires_on >= ${today}::date
-      order by posted_at desc nulls last, created_at desc, id`;
-    return rows as DealRow[];
-  },
-  ["active-deals"],
-  { tags: ["deals"], revalidate: 3600 }
-);
+const loadCachedDeals = unstable_cache(queryActiveDeals, ["active-deals"], { revalidate: 3600 });
 
 export function getActiveDeals() {
-  return loadActiveDeals(singaporeToday());
+  // Locally, always show what is in the database now.
+  const load = process.env.NODE_ENV === "development" ? queryActiveDeals : loadCachedDeals;
+  return load(singaporeToday());
 }
 
 export async function getDeals(): Promise<HomeActivity[]> {

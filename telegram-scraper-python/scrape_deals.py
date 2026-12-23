@@ -690,25 +690,6 @@ async def scrape_channel(client, channel_input: str) -> int:
         newest = messages[-1].id
 
 
-def trigger_revalidate():
-    revalidate_url = os.getenv("REVALIDATE_URL")
-    revalidate_secret = os.getenv("REVALIDATE_SECRET")
-    if not revalidate_url or not revalidate_secret:
-        print("  ℹ️  REVALIDATE_URL/REVALIDATE_SECRET not set — skipping cache revalidation.")
-        return
-    try:
-        import urllib.request
-        req = urllib.request.Request(
-            revalidate_url,
-            method="POST",
-            headers={"Authorization": f"Bearer {revalidate_secret}"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            print(f"  ✅ Cache revalidated (HTTP {resp.status})")
-    except Exception as e:
-        print(f"  ⚠️  Cache revalidation failed (non-fatal): {e}")
-
-
 async def scrape_channels() -> bool:
     """Scrapes the channels one by one. Returns False if any of them failed."""
     failed = []
@@ -732,8 +713,6 @@ async def scrape_channels() -> bool:
                 print(f"❌ Error scraping {label}: {type(e).__name__}: {message}")
                 failed.append(label)
 
-    # Every run, not only after new deals: it also refreshes the page as old deals expire.
-    await asyncio.to_thread(trigger_revalidate)
     if failed:
         print(f"Failed channels: {', '.join(failed)}")
     return not failed
