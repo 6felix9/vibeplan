@@ -40,8 +40,7 @@ Go to **Settings → Secrets and variables → Actions** and add:
 | `TELEGRAM_API_HASH` | String API hash from my.telegram.org |
 | `TELEGRAM_SESSION` | Base64-encoded Telegram session file (see below) |
 | `DATABASE_URL` | Neon pooled connection string (same database as Vercel Production) |
-| `SOCLAAS_API_KEY` | Embeds new deals with the model the app searches with |
-| `OPENAI_API_KEY` | Reads deal posts into structured fields |
+| `SOCLAAS_API_KEY` | Reads deal posts into structured fields, and embeds them with the model the app searches with |
 | `ONEMAP_API_EMAIL` | OneMap account email (see below) |
 | `ONEMAP_API_PASSWORD` | OneMap account password |
 | `REVALIDATE_URL` | `https://<your-app>.vercel.app/api/revalidate` |

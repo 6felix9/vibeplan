@@ -36,12 +36,11 @@ SESSION_NAME = 'scraper_session'
 
 DATABASE_URL = os.getenv('DATABASE_URL')
 
-OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
-OPENAI_MODEL = "gpt-4.1-mini"
-
-# The app embeds search queries with the same model, so change both together.
 SOCLAAS_API_KEY = os.getenv('SOCLAAS_API_KEY')
 SOCLAAS_BASE_URL = os.getenv('SOCLAAS_BASE_URL') or "https://soclaas-api.comp.nus.edu.sg/v1"
+EXTRACTION_MODEL = "deepseek-v4.1-flash"
+EXTRACTION_REASONING = "low"
+# The app embeds search queries with the same model, so change both together.
 EMBEDDING_MODEL = "bge-m3"
 EMBEDDING_DIMENSIONS = 1024
 EMBEDDING_BATCH_SIZE = 32
@@ -49,7 +48,7 @@ EMBEDDING_BATCH_SIZE = 32
 SINGAPORE = timezone(timedelta(hours=8))
 FIRST_RUN_LIMIT = 35       # posts read from a channel with no rows yet
 MAX_POSTS_PER_RUN = 200    # per channel
-CHUNK_SIZE = 5             # posts sent to OpenAI at the same time
+CHUNK_SIZE = 5             # posts sent to the model at the same time
 STUCK_AFTER = timedelta(days=7)
 MAX_POST_AGE = timedelta(days=45)  # older posts are mostly expired deals, so catching up skips them
 
@@ -117,13 +116,12 @@ if not DATABASE_URL:
     print("Error: Please set DATABASE_URL in your .env file.")
     sys.exit(1)
 
+if not SOCLAAS_API_KEY:
+    print("Error: Please set SOCLAAS_API_KEY in your .env file.")
+    sys.exit(1)
+
 # max_retries=0 because the retry decorator below does the retrying.
-openai_client = OpenAI(api_key=OPENAI_API_KEY, timeout=60, max_retries=0) if OPENAI_API_KEY else None
-embedding_client = (
-    OpenAI(api_key=SOCLAAS_API_KEY, base_url=SOCLAAS_BASE_URL, timeout=60, max_retries=0)
-    if SOCLAAS_API_KEY
-    else None
-)
+soclaas_client = OpenAI(api_key=SOCLAAS_API_KEY, base_url=SOCLAAS_BASE_URL, timeout=120, max_retries=0)
 
 
 def retry_on(*errors):
@@ -420,7 +418,7 @@ def build_embedding_text(deal: dict) -> str:
 
 @retry_on(*TEMPORARY_API_ERRORS)
 def request_embeddings(texts: list[str]) -> list[list[float]]:
-    response = embedding_client.embeddings.create(model=EMBEDDING_MODEL, input=texts, encoding_format="float")
+    response = soclaas_client.embeddings.create(model=EMBEDDING_MODEL, input=texts, encoding_format="float")
     vectors = [item.embedding for item in sorted(response.data, key=lambda item: item.index)]
     if len(vectors) != len(texts) or any(len(vector) != EMBEDDING_DIMENSIONS for vector in vectors):
         raise ValueError("unexpected number or size of embeddings")
@@ -433,9 +431,6 @@ def add_embeddings(deals: list[dict]) -> bool:
         deal["embedding"] = deal["embedding_model"] = None
     if not deals:
         return True
-    if not embedding_client:
-        print("  ⚠️ SOCLAAS_API_KEY is not set. Deals have no embedding.")
-        return False
     try:
         vectors = request_embeddings([build_embedding_text(deal) for deal in deals])
     except (OpenAIError, ValueError) as e:
@@ -452,6 +447,7 @@ You are an AI assistant that extracts details of deals, promos, activities, and 
 Analyze the Telegram message and return structured data for the deal.
 
 Use the schema descriptions exactly. If a field is not present in the message, return an empty string for that field. Return 2-3 short tags.
+Call save_deal exactly once with every field filled in. Do not reply with text.
 
 For the price field specifically:
 - "Free" → if the deal/event is free
@@ -468,37 +464,49 @@ For the last_valid_date field specifically:
 """
 
 
-# ValueError covers output that does not fit the schema, which a second try often fixes.
-@retry_on(*TEMPORARY_API_ERRORS, ValueError)
-def extract_deal_with_openai(text: str, posted_on: date) -> dict | None:
-    """Returns None if the model refuses. Raises if there is still no usable answer after the retries."""
-    response = openai_client.responses.parse(
-        model=OPENAI_MODEL,
-        instructions=INSTRUCTIONS,
-        input=f'Posted on: {posted_on:%A, %Y-%m-%d} (Singapore time)\n\nTelegram message:\n"""\n{text}\n"""',
-        text_format=DealExtraction,
-        store=False,
-    )
-    if response.output_parsed:
-        return normalize_deal(response.output_parsed)
+# SoCLaaS does not enforce response schemas, so the model fills in a tool call instead.
+SAVE_DEAL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "save_deal",
+        "description": "Save the details extracted from the Telegram post.",
+        "parameters": DealExtraction.model_json_schema(),
+    },
+}
 
-    for output in response.output:
-        for item in getattr(output, "content", None) or []:
-            if getattr(item, "type", None) == "refusal":
-                return None
-    raise ValueError("OpenAI response did not include parsed structured output.")
+
+# ValueError covers a missing tool call or arguments that do not fit the schema, which a second try often fixes.
+@retry_on(*TEMPORARY_API_ERRORS, ValueError)
+def extract_deal(text: str, posted_on: date) -> dict:
+    """Raises if there is still no usable answer after the retries."""
+    response = soclaas_client.chat.completions.create(
+        model=EXTRACTION_MODEL,
+        reasoning_effort=EXTRACTION_REASONING,
+        messages=[
+            {"role": "system", "content": INSTRUCTIONS},
+            {
+                "role": "user",
+                "content": f'Posted on: {posted_on:%A, %Y-%m-%d} (Singapore time)\n\nTelegram message:\n"""\n{text}\n"""',
+            },
+        ],
+        tools=[SAVE_DEAL_TOOL],
+    )
+    calls = response.choices[0].message.tool_calls if response.choices else None
+    if not calls:
+        raise ValueError("the model did not call save_deal")
+    return normalize_deal(DealExtraction.model_validate_json(calls[0].function.arguments))
 
 
 def process_message(msg, channel_name: str, source_link: str) -> dict | None:
     """Returns the row for a post, or None if the post should be skipped. Raises on a temporary failure."""
     posted_on = msg.date.astimezone(SINGAPORE).date()
     try:
-        deal = extract_deal_with_openai(msg.text, posted_on)
+        deal = extract_deal(msg.text, posted_on)
     except (BadRequestError, ValueError) as e:
         # The problem is this post, not the service, so trying again tomorrow would not help.
-        print(f"  ⚠️ Skipping message {msg.id}: OpenAI could not read it ({type(e).__name__}).")
+        print(f"  ⚠️ Skipping message {msg.id}: the model could not read it ({type(e).__name__}).")
         return None
-    if not deal or not is_actionable(deal):
+    if not is_actionable(deal):
         print(f"  Skipping message {msg.id}: not a deal.")
         return None
 
@@ -631,10 +639,6 @@ def trigger_revalidate():
 
 async def scrape_channels() -> bool:
     """Scrapes the channels one by one. Returns False if any of them failed."""
-    if not openai_client:
-        print("Error: Please set OPENAI_API_KEY in your .env file.")
-        return False
-
     failed = []
     async with TelegramClient(SESSION_NAME, API_ID, API_HASH) as client:
         for number, channel_input in enumerate(TARGET_CHANNELS, start=1):

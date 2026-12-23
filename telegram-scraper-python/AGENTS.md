@@ -2,7 +2,7 @@
 
 ## Scope & Target
 - Only job: turn Singapore deal posts from Telegram into rows in the Neon Postgres `deals` table that the Next.js app reads. The table is defined in `db/schema.sql`; a schema change means a matching change here and in `vibeplan-app/`.
-- Precision matters more than recall: skip a message rather than write a bad row. Extraction uses OpenAI only, with no fallback parser.
+- Precision matters more than recall: skip a message rather than write a bad row. Extraction uses `deepseek-v4.1-flash` on SoCLaaS only, with no fallback parser. It answers through a `save_deal` tool call because SoCLaaS does not enforce response schemas.
 
 ## Architecture Decisions
 - `id` = `{channel_name}:{message_id}` is the dedup key. Don't change its format, or every existing row gets inserted again as a duplicate.

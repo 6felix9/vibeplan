@@ -21,7 +21,7 @@ A Singapore deals discovery and itinerary planner. Users browse live deals scrap
    (deal messages)
          │
          ▼
-   OpenAI extraction
+   DeepSeek extraction (SoCLaaS)
    (name, price, location,
     category, expiry…)
          │
