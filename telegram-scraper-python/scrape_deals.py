@@ -1,9 +1,12 @@
 import asyncio
+import hashlib
+import io
 import logging
 import os
 import re
 import sys
 import time
+import boto3
 import requests
 import psycopg
 from datetime import date, datetime, timedelta, timezone
@@ -11,6 +14,8 @@ from telethon import TelegramClient
 from telethon.tl.functions.messages import ImportChatInviteRequest
 from telethon.errors import FloodWaitError, UserAlreadyParticipantError
 from dotenv import find_dotenv, load_dotenv
+from PIL import Image, ImageOps
+from botocore.config import Config
 from openai import (
     APIConnectionError,
     BadRequestError,
@@ -44,6 +49,12 @@ EXTRACTION_REASONING = "low"
 EMBEDDING_MODEL = "bge-m3"
 EMBEDDING_DIMENSIONS = 1024
 EMBEDDING_BATCH_SIZE = 32
+
+# Neon Object Storage. Each Neon branch has its own endpoint, so dev photos stay out of production.
+PHOTO_ENDPOINT = (os.getenv('AWS_ENDPOINT_URL_S3') or "").rstrip("/")
+PHOTO_BUCKET = "deal-photos"
+PHOTO_MAX_SIZE = (960, 960)  # pixels; enough for the deal panel, the largest place a photo is shown
+PHOTO_QUALITY = 75
 
 SINGAPORE = timezone(timedelta(hours=8))
 FIRST_RUN_LIMIT = 35       # posts read from a channel with no rows yet
@@ -442,6 +453,64 @@ def add_embeddings(deals: list[dict]) -> bool:
     return True
 
 
+def create_photo_storage():
+    if not all(os.getenv(name) for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION")) or not PHOTO_ENDPOINT:
+        print("ℹ️  Photo storage is not set up. Deals are saved without photos.")
+        return None
+    return boto3.client(
+        "s3",
+        endpoint_url=PHOTO_ENDPOINT,
+        region_name=os.getenv("AWS_REGION"),
+        config=Config(
+            s3={"addressing_style": "path"},
+            retries={"mode": "standard", "total_max_attempts": 4},
+            connect_timeout=15,
+            read_timeout=30,
+        ),
+    )
+
+
+photo_storage = create_photo_storage()
+
+
+def compress_photo(data: bytes) -> bytes:
+    """Shrinks a photo to a small WebP. The new file has no metadata such as GPS position."""
+    with Image.open(io.BytesIO(data)) as image:
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        image.thumbnail(PHOTO_MAX_SIZE)
+        output = io.BytesIO()
+        image.save(output, "WEBP", quality=PHOTO_QUALITY, method=6)
+        return output.getvalue()
+
+
+def upload_photo(data: bytes) -> str:
+    """Uploads the photo and returns its public URL."""
+    photo = compress_photo(data)
+    # Named after its content: the same photo is stored once, a URL never changes what it shows,
+    # and the name cannot reveal a private channel's invite hash the way a deal id would.
+    key = f"{hashlib.sha256(photo).hexdigest()[:32]}.webp"
+    photo_storage.put_object(
+        Bucket=PHOTO_BUCKET,
+        Key=key,
+        Body=photo,
+        ContentType="image/webp",
+        CacheControl="public, max-age=31536000, immutable",
+    )
+    return f"{PHOTO_ENDPOINT}/{PHOTO_BUCKET}/{key}"
+
+
+async def add_photo(client, msg, deal: dict):
+    """Sets image_url from the post's photo or link preview. It stays null without one, or on failure."""
+    if photo_storage is None or not msg.photo:
+        return
+    try:
+        data = await client.download_media(msg.photo, file=bytes)
+        if data:
+            deal["image_url"] = await asyncio.to_thread(upload_photo, data)
+    except Exception as e:
+        print(f"  ⚠️ No photo for message {msg.id}: {type(e).__name__}.")
+
+
 INSTRUCTIONS = """
 You are an AI assistant that extracts details of deals, promos, activities, and food offers from Singapore Telegram channel posts.
 Analyze the Telegram message and return structured data for the deal.
@@ -515,7 +584,7 @@ def process_message(msg, channel_name: str, source_link: str) -> dict | None:
     return {
         **deal,
         "id": f"{channel_name}:{msg.id}",
-        "image_url": None,  # no image storage yet; the app shows a category image
+        "image_url": None,  # set by add_photo; the app shows a category image when null
         "source_link": source_link,
         "channel_name": channel_name,
         "message_id": msg.id,
@@ -526,7 +595,7 @@ def process_message(msg, channel_name: str, source_link: str) -> dict | None:
     }
 
 
-async def save_new_deals(messages: list, channel_name: str, channel_input: str) -> int:
+async def save_new_deals(client, messages: list, channel_name: str, channel_input: str) -> int:
     """
     Saves the deals in messages, which must be oldest first.
 
@@ -557,6 +626,7 @@ async def save_new_deals(messages: list, channel_name: str, channel_input: str) 
         )
 
         deals = []
+        photos = []
         failure = None
         service_works = any(not isinstance(result, BaseException) for result in results)
         for msg, result in zip(chunk, results):
@@ -570,7 +640,9 @@ async def save_new_deals(messages: list, channel_name: str, channel_input: str) 
                 break
             if result:
                 deals.append(result)
+                photos.append(add_photo(client, msg, result))
 
+        await asyncio.gather(*photos)
         await asyncio.to_thread(add_embeddings, deals)
         saved += await asyncio.to_thread(insert_deals, deals)
         for deal in deals:
@@ -606,11 +678,11 @@ async def scrape_channel(client, channel_input: str) -> int:
 
     if newest is None:
         messages = await client.get_messages(entity, limit=FIRST_RUN_LIMIT)
-        return await save_new_deals(list(reversed(messages)), channel_name, channel_input)
+        return await save_new_deals(client, list(reversed(messages)), channel_name, channel_input)
 
     while True:
         messages = await client.get_messages(entity, min_id=newest, reverse=True, limit=MAX_POSTS_PER_RUN)
-        saved = await save_new_deals(messages, channel_name, channel_input)
+        saved = await save_new_deals(client, messages, channel_name, channel_input)
         if saved or len(messages) < MAX_POSTS_PER_RUN:
             return saved
         # A full batch without one deal leaves no row to mark the progress, so the next run would

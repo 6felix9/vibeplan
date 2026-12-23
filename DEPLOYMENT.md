@@ -41,10 +41,22 @@ Go to **Settings → Secrets and variables → Actions** and add:
 | `TELEGRAM_SESSION` | Base64-encoded Telegram session file (see below) |
 | `DATABASE_URL` | Neon pooled connection string (same database as Vercel Production) |
 | `SOCLAAS_API_KEY` | Reads deal posts into structured fields, and embeds them with the model the app searches with |
+| `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Neon Object Storage settings of the production branch (see below). Without them, deals are saved without photos |
 | `ONEMAP_API_EMAIL` | OneMap account email (see below) |
 | `ONEMAP_API_PASSWORD` | OneMap account password |
 | `REVALIDATE_URL` | `https://<your-app>.vercel.app/api/revalidate` |
 | `REVALIDATE_SECRET` | Same value as the Vercel env var |
+
+### Deal photos
+
+The scraper stores deal photos in a public Neon Object Storage bucket. Each Neon branch has its own endpoint, so do this once per branch (needs a recent `neon` CLI):
+
+```bash
+neon buckets create deal-photos --access-level public_read --project-id <project> --branch <branch>
+neon env pull --file storage.env --project-id <project> --branch <branch> -e AWS_ENDPOINT_URL_S3 -e AWS_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY
+```
+
+Copy the values from `storage.env` into the GitHub secrets, or `telegram-scraper-python/.env.local` for dev, then delete the file: it holds a secret key.
 
 ### Generating the Telegram session secret
 
