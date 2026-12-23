@@ -19,11 +19,3 @@ export function DiscoverHeading() {
     </h1>
   );
 }
-
-export function PublicPlansNote() {
-  return (
-    <p className="mt-2.5 text-center text-xs text-muted-foreground">
-      Plans are public. Everyone can see them in History.
-    </p>
-  );
-}

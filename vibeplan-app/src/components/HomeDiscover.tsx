@@ -6,12 +6,7 @@ import { ArrowRight, ArrowUpDown, Search, Tag } from "lucide-react";
 import { DealCard } from "@/components/DealCard";
 import { DealPanel } from "@/components/DealPanel";
 import { getCardPhotoRatio } from "@/components/DealPhoto";
-import {
-  DiscoverHeading,
-  DiscoverMain,
-  DiscoverSection,
-  PublicPlansNote,
-} from "@/components/DiscoverLayout";
+import { DiscoverHeading, DiscoverMain, DiscoverSection } from "@/components/DiscoverLayout";
 import { DiscoverSkeleton } from "@/components/DiscoverSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -304,7 +299,6 @@ export function HomeDiscover({
               <ArrowRight className="h-5 w-5 sm:ml-2" />
             </Button>
           </form>
-          <PublicPlansNote />
 
           {categories.length > 1 && (
             <div className="mt-5 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] sm:mt-6 sm:flex-wrap sm:justify-center sm:overflow-visible">
