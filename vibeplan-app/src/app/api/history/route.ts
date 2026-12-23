@@ -14,6 +14,9 @@ const DeleteHistorySchema = z.object({
   id: z.string().uuid(),
 });
 
+const MAX_PLANS = 50;
+
+/** Everyone's newest plans. `isMine` marks the ones this browser made and can delete. */
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -21,18 +24,28 @@ export async function GET(request: Request) {
       sessionId: searchParams.get("sessionId"),
     });
     const rows = await getDb()`
-      select id, created_at, query, itinerary, constraints, retrieval_mode
+      select id, created_at, query, itinerary, constraints, retrieval_mode,
+        session_id = ${sessionId} as is_mine
       from itinerary_history
-      where session_id = ${sessionId}
-      order by created_at desc`;
+      order by created_at desc
+      limit ${MAX_PLANS}`;
 
     const history = rows.map((row) => {
-      const { title, summary } = row.itinerary as Itinerary;
+      const itinerary = row.itinerary as Itinerary;
+      // Everyone can read this, so leave out what the person typed. Older plans built without
+      // the agent quote it in their description.
+      const description = itinerary.summary.description.replace(` for: "${row.query}"`, "");
+      const summary = { ...itinerary.summary, description };
       const constraints = row.constraints as ItineraryConstraints | null;
       return {
-        ...row,
-        title,
-        summary: summary.description,
+        id: row.id,
+        created_at: row.created_at,
+        itinerary: { ...itinerary, summary },
+        constraints: constraints && { ...constraints, query: "" },
+        retrieval_mode: row.retrieval_mode,
+        isMine: row.is_mine,
+        title: itinerary.title,
+        summary: description,
         area: summary.area,
         budget: summary.budget,
         vibe: constraints?.vibe ?? null,

@@ -14,8 +14,8 @@ export type HomeActivity = {
   imageRatio: number | null;
 };
 
-/** A saved deal stays listed after it expires, marked as such. */
-export type SavedDeal = HomeActivity & { expired: boolean };
+/** A deal at least one person saved. It stays listed after it expires, marked as such. */
+export type SavedDeal = HomeActivity & { expired: boolean; saveCount: number };
 
 /** Older deals can have the scraper's "Not Applicable" price, which says nothing to a reader. */
 export function getPriceLabel(price: string) {

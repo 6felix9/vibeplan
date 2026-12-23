@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { SavedDeal } from "@/lib/homeActivities";
 import { getOrInitializeSessionId } from "@/lib/browserSession";
 
 const savedActivitiesKey = "vibeplan:saved-activities";
@@ -56,14 +55,14 @@ function parseSavedSnapshot(snapshot: string) {
   }
 }
 
-async function fetchSavedDeals(): Promise<SavedDeal[]> {
+async function fetchSavedIds(): Promise<string[]> {
   const sessionId = encodeURIComponent(getOrInitializeSessionId());
   const response = await fetch(`/api/saved?sessionId=${sessionId}`, {
     cache: "no-store",
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Loading saved deals failed: ${response.status}`);
-  return (await response.json()).saved;
+  return (await response.json()).savedIds;
 }
 
 async function sendSavedChange(
@@ -94,6 +93,7 @@ function enqueue<T>(request: () => Promise<T>) {
 /** How many toggles of each deal the database has not confirmed yet. */
 const pendingToggles = new Map<string, number>();
 
+/** The deals this browser saved. There are no accounts. */
 export function useSavedActivities() {
   const savedSnapshot = useSyncExternalStore(
     subscribeToSavedIds,
@@ -108,45 +108,25 @@ export function useSavedActivities() {
 
   const savedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
 
-  const [savedDeals, setSavedDeals] = useState<SavedDeal[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
 
   // Merge localStorage and the database on mount
   useEffect(() => {
-    async function syncSavedDeals() {
-      const deals = await fetchSavedDeals();
-      setSavedDeals(deals);
-
+    async function syncSavedIds() {
+      const dbIds = await fetchSavedIds();
       const localIds = readSavedIds();
-      const localIdSet = new Set(localIds);
-      const onlyInDb = deals
-        .map((deal) => deal.id)
-        .filter((id) => !localIdSet.has(id) && !pendingToggles.has(id));
+
+      const onlyInDb = dbIds.filter((id) => !localIds.includes(id) && !pendingToggles.has(id));
       if (onlyInDb.length) writeSavedIds([...localIds, ...onlyInDb]);
 
       // Saved while the database was unavailable. IDs it does not know stay in localStorage
       // and are tried once per page load.
-      const dbIds = new Set(deals.map((deal) => deal.id));
-      const onlyLocal = localIds.filter((id) => !dbIds.has(id));
-      if (onlyLocal.length) {
-        await sendSavedChange("POST", { dealIds: onlyLocal });
-        setSavedDeals(await fetchSavedDeals());
-      }
+      const onlyLocal = localIds.filter((id) => !dbIds.includes(id));
+      if (onlyLocal.length) await sendSavedChange("POST", { dealIds: onlyLocal });
     }
 
-    enqueue(syncSavedDeals)
-      .catch((err) => {
-        console.error("Failed to sync saved activities:", err);
-        setError("We couldn't load all your saved activities. Please refresh to try again.");
-      })
-      .finally(() => setIsLoading(false));
+    enqueue(syncSavedIds).catch((err) => console.error("Failed to sync saved activities:", err));
   }, []);
-
-  const savedActivities = useMemo(
-    () => savedDeals.filter((deal) => savedIdSet.has(deal.id)),
-    [savedDeals, savedIdSet]
-  );
 
   const isSaved = useCallback(
     (activityId: string) => savedIdSet.has(activityId),
@@ -163,6 +143,7 @@ export function useSavedActivities() {
         : [activityId, ...currentIds]
     );
 
+    setError("");
     pendingToggles.set(activityId, (pendingToggles.get(activityId) ?? 0) + 1);
     try {
       // Reads the state when the request runs, not when it was clicked, so after quick
@@ -188,5 +169,5 @@ export function useSavedActivities() {
     }
   }, []);
 
-  return { savedActivities, isLoading, error, isSaved, toggleSaved };
+  return { error, isSaved, toggleSaved };
 }

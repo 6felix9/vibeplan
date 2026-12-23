@@ -178,7 +178,7 @@ function constraintsToSearch(constraints: ItineraryConstraints): DealSearchInput
   };
 }
 
-function dealsToItinerary(query: string, constraints: ItineraryConstraints, deals: Deal[]): Itinerary {
+function dealsToItinerary(constraints: ItineraryConstraints, deals: Deal[]): Itinerary {
   const selectedDeals = deals.length >= MIN_STOPS ? deals.slice(0, 4) : [];
 
   if (selectedDeals.length < MIN_STOPS) {
@@ -197,7 +197,8 @@ function dealsToItinerary(query: string, constraints: ItineraryConstraints, deal
     summary: {
       intro:
         "This itinerary balances nearby promos, pacing, and simple transitions so the evening feels planned without becoming rigid.",
-      description: `Built from live deal retrieval for: "${query}". The route prioritizes matching area, budget, category, and expiry constraints before formatting the final timeline.`,
+      description:
+        "Built from live deals. The route puts matching area, budget, category, and expiry first.",
       budget: `Around S$${total} total before optional extras`,
       duration: `${selectedDeals[0].best_time} - ${selectedDeals[selectedDeals.length - 1].best_time}`,
       area,
@@ -423,7 +424,7 @@ async function runAgentPipeline(
       );
     }
     logItineraryStep(context, "fallback.deterministic", { candidateCount: deals.length });
-    itinerary = dealsToItinerary(request.query, constraints, deals);
+    itinerary = dealsToItinerary(constraints, deals);
   }
 
   logItineraryStep(context, "pipeline.done", {
@@ -451,7 +452,7 @@ export async function generateItinerary(
 
     return {
       itinerary: withDerivedItineraryMetadata(
-        ItinerarySchema.parse(dealsToItinerary(request.query, constraints, deals)),
+        ItinerarySchema.parse(dealsToItinerary(constraints, deals)),
         constraints
       ),
       constraints,

@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import { z, ZodError } from "zod";
 import { getDb } from "@/lib/db";
-import { singaporeToday, toActivities, type DealRow } from "@/lib/deals";
-import type { SavedDeal } from "@/lib/homeActivities";
 
 export const runtime = "nodejs";
 
@@ -32,25 +30,17 @@ function errorResponse(error: unknown, message: string) {
   return NextResponse.json({ error: message }, { status: 500 });
 }
 
+/** The IDs this browser saved. The Saved page shows everyone's deals and reads them itself. */
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const sessionId = SessionIdSchema.parse(searchParams.get("sessionId"));
 
     const rows = await getDb()`
-      select d.id, d.title, d.category, d.description, d.image_url, d.price, d.time_info,
-        d.location, d.discount, d.vibe, d.tags,
-        coalesce(d.expires_on < ${singaporeToday()}::date, false) as expired
-      from saved_activities s join deals d on d.id = s.deal_id
-      where s.session_id = ${sessionId}
-      order by s.created_at desc, d.id`;
-
-    const activities = await toActivities(rows as DealRow[]);
-    const saved: SavedDeal[] = activities.map((activity, index) => ({
-      ...activity,
-      expired: rows[index].expired,
-    }));
-    return NextResponse.json({ saved });
+      select deal_id from saved_activities
+      where session_id = ${sessionId}
+      order by created_at desc, deal_id`;
+    return NextResponse.json({ savedIds: rows.map((row) => row.deal_id) });
   } catch (error) {
     return errorResponse(error, "Failed to load saved deals");
   }

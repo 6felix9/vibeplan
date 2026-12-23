@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { Heart, History, Menu, Search, User } from "lucide-react";
+import { Heart, History, Menu, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -95,22 +95,7 @@ export function Sidebar() {
           })}
         </nav>
 
-        <div className="flex md:flex-1 justify-end items-center gap-1">
-          <div className="hidden items-center gap-1 md:flex">
-            <Link
-              href="/profile"
-              className={cn(
-                "inline-flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium transition-colors duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                isActive("/profile")
-                  ? "bg-primary/10 text-primary-dark"
-                  : "text-foreground/75 hover:text-primary-dark"
-              )}
-            >
-              <User className="h-4 w-4" />
-              Profile
-            </Link>
-          </div>
-
+        <div className="flex md:flex-1 justify-end">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" className="md:hidden">
@@ -145,19 +130,6 @@ export function Sidebar() {
                     </Link>
                   );
                 })}
-
-                <div className="my-3 h-px bg-border" />
-
-                <Link href="/profile">
-                  <Button
-                    variant={isActive("/profile") ? "secondary" : "ghost"}
-                    className="w-full justify-start rounded-full"
-                    onClick={() => setMobileOpen(false)}
-                  >
-                    <User className="mr-2 h-5 w-5" />
-                    Profile
-                  </Button>
-                </Link>
               </nav>
             </SheetContent>
           </Sheet>
