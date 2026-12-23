@@ -9,7 +9,7 @@ const dataDir = new URL("../src/data/", import.meta.url);
 
 if (!process.env.SOCLAAS_API_KEY) throw new Error("SOCLAAS_API_KEY is required.");
 
-// Same fields as build_embedding_text in telegram-scraper-python/scrape_to_supabase.py.
+// Same fields as build_embedding_text in telegram-scraper-python/scrape_deals.py.
 const embeddingText = (deal) =>
   [
     deal.title,

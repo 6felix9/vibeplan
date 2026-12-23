@@ -14,6 +14,9 @@ export type HomeActivity = {
   noteClass: string;
 };
 
+/** A saved deal stays listed after it expires, marked as such. */
+export type SavedDeal = HomeActivity & { expired: boolean };
+
 export const homeActivities: HomeActivity[] = [
   {
     id: "midnight-pottery",

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { getDealCategories } from "@/lib/dealsSnapshot";
+import { getDealCategories } from "@/lib/deals";
 
 export async function GET() {
-  return NextResponse.json({ categories: ["All", ...getDealCategories()] });
+  return NextResponse.json({ categories: ["All", ...(await getDealCategories())] });
 }

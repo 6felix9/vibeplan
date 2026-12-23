@@ -20,12 +20,10 @@ export type SearchDocument = {
   location: string;
   tags: string[];
   body: string;
-  vector: Float32Array | null;
 };
 
 type IndexedDocument = {
   id: string;
-  vector: Float32Array | null;
   termWeights: Map<string, number>;
   length: number;
 };
@@ -80,7 +78,7 @@ export function buildIndex(documents: SearchDocument[]): HybridIndex {
     for (const term of termWeights.keys()) {
       documentFrequency.set(term, (documentFrequency.get(term) ?? 0) + 1);
     }
-    return { id: document.id, vector: document.vector, termWeights, length };
+    return { id: document.id, termWeights, length };
   });
 
   const totalLength = indexed.reduce((sum, document) => sum + document.length, 0);
@@ -104,18 +102,6 @@ function bm25(index: HybridIndex, document: IndexedDocument, queryTerms: string[
   return score;
 }
 
-export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>) {
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  return dot / (Math.sqrt(normA * normB) || 1);
-}
-
 function topRanks(scored: Array<{ id: string; score: number }>) {
   return new Map(
     scored
@@ -129,8 +115,8 @@ export function hybridSearch(
   index: HybridIndex,
   options: {
     queryText: string;
-    /** null runs keyword search alone. */
-    queryVector: ArrayLike<number> | null;
+    /** Cosine similarity to the query by deal ID; null runs keyword search alone. */
+    similarities: Map<string, number> | null;
     /** Hard filter, applied before ranking so filtered deals never use up a slot. */
     filter?: (id: string) => boolean;
     /** Preferred deals count as if they also came first in a third ranking. */
@@ -140,7 +126,7 @@ export function hybridSearch(
     minSimilarity: number;
   }
 ): HybridResult[] {
-  const { queryVector, filter, prefer } = options;
+  const { similarities, filter, prefer } = options;
   const eligible = index.documents.filter((document) => !filter || filter(document.id));
   const queryTerms = Array.from(new Set(tokenize(options.queryText)));
 
@@ -150,13 +136,10 @@ export function hybridSearch(
       .filter(({ score }) => score > 0)
   );
   const vectorRanks = topRanks(
-    queryVector
-      ? eligible.flatMap(({ id, vector }) => {
-          if (!vector) return [];
-          const score = cosineSimilarity(vector, queryVector);
-          return score >= options.minSimilarity ? [{ id, score }] : [];
-        })
-      : []
+    eligible.flatMap(({ id }) => {
+      const score = similarities?.get(id);
+      return score != null && score >= options.minSimilarity ? [{ id, score }] : [];
+    })
   );
 
   return Array.from(new Set([...keywordRanks.keys(), ...vectorRanks.keys()]))

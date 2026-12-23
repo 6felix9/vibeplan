@@ -78,7 +78,7 @@ interface ItineraryConstraints {
 interface ResultsPayload {
   itinerary: Itinerary;
   constraints?: ItineraryConstraints | null;
-  retrievalMode?: "snapshot" | "supabase";
+  retrievalMode?: "neon";
   historyId?: string | null;
 }
 

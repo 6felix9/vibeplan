@@ -1,6 +1,6 @@
 # VibePlan Deployment
 
-This monorepo deploys two services: the **Next.js app** to Vercel and the **Telegram scraper** as a GitHub Actions cron job. Both share Supabase as the data store and coordinate cache revalidation via a shared secret.
+This monorepo deploys two services: the **Next.js app** to Vercel and the **Telegram scraper** as a GitHub Actions cron job. Both share Neon Postgres as the data store and coordinate cache revalidation via a shared secret.
 
 ---
 
@@ -12,9 +12,7 @@ This monorepo deploys two services: the **Next.js app** to Vercel and the **Tele
 
    | Variable | Required | Notes |
    |---|---|---|
-   | `NEXT_PUBLIC_SUPABASE_URL` | yes | Supabase project URL |
-   | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | yes | Supabase anon/publishable key |
-   | `SUPABASE_SERVICE_ROLE_KEY` | yes | Service role key (server-side RAG) |
+   | `DATABASE_URL` | yes | Neon pooled connection string |
    | `SOCLAAS_API_KEY` | yes | Itinerary agent and search embeddings |
    | `SOCLAAS_MODEL` | optional | Defaults to `muse-glimmer-1.5` |
    | `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` | yes | Public Mapbox token for itinerary maps |
@@ -30,7 +28,7 @@ This monorepo deploys two services: the **Next.js app** to Vercel and the **Tele
 
 ## 2. GitHub Actions (Telegram scraper)
 
-The workflow at `.github/workflows/scrape.yml` runs every 6 hours and can also be triggered manually from the Actions tab.
+The workflow at `.github/workflows/scrape.yml` runs once a day and can also be triggered manually from the Actions tab.
 
 ### Required repo secrets
 
@@ -41,9 +39,8 @@ Go to **Settings → Secrets and variables → Actions** and add:
 | `TELEGRAM_API_ID` | Integer API ID from [my.telegram.org](https://my.telegram.org) |
 | `TELEGRAM_API_HASH` | String API hash from my.telegram.org |
 | `TELEGRAM_SESSION` | Base64-encoded Telegram session file (see below) |
-| `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Service role key (insert/update/delete on deals table + storage) |
-| `OPENAI_API_KEY` | OpenAI API key |
+| `DATABASE_URL` | Neon pooled connection string (same database as Vercel Production) |
+| `SOCLAAS_API_KEY` | Reads deal posts into structured fields, and embeds them with the model the app searches with |
 | `ONEMAP_API_EMAIL` | OneMap account email (see below) |
 | `ONEMAP_API_PASSWORD` | OneMap account password |
 | `REVALIDATE_URL` | `https://<your-app>.vercel.app/api/revalidate` |
@@ -56,7 +53,7 @@ Run the scraper once locally to create the session file, then encode it:
 ```bash
 cd telegram-scraper-python
 source venv/bin/activate
-python scrape_to_supabase.py   # logs in and creates scraper_session.session
+python scrape_deals.py   # logs in and creates scraper_session.session
 base64 -i scraper_session.session | pbcopy   # macOS: copies to clipboard
 ```
 
@@ -74,16 +71,15 @@ The scraper authenticates on first use and caches the token (valid 72 hours) in 
 
 ---
 
-## 3. RAG initialisation (first-time setup)
+## 3. Database setup (first time)
 
-1. Run `supabase/rag_migration.sql` in the **Supabase SQL Editor** to enable pgvector, create the `deals` table, and add the `match_deals` search function.
-2. Backfill embeddings for any existing deals:
-   ```bash
-   cd telegram-scraper-python
-   source venv/bin/activate
-   python scrape_to_supabase.py backfill-embeddings
-   ```
-   New scraper runs include embeddings automatically.
+```bash
+psql "$DATABASE_URL" -f db/schema.sql
+cd vibeplan-app
+node --env-file=.env.local scripts/import-deals.mjs   # optional: the older bundled deals
+```
+
+If some deals were saved without an embedding, fill them in with `python scrape_deals.py backfill-embeddings`.
 
 ---
 
@@ -96,7 +92,7 @@ POST https://<app>.vercel.app/api/revalidate
 Authorization: Bearer <REVALIDATE_SECRET>
 ```
 
-This calls `revalidateTag("deals")` in Next.js, causing the next page load to fetch fresh data from Supabase instead of serving the 1-hour cached version.
+This calls `revalidateTag("deals")` in Next.js, causing the next page load to fetch fresh data from Neon instead of serving the 1-hour cached version.
 
 ---
 
@@ -111,4 +107,4 @@ npm run lint
 
 - Trigger the scrape workflow manually via **Actions → Scrape deals → Run workflow**.
 - After it completes, visit the Vercel URL and confirm new deals appear on the home page.
-- Verify `/loading → /results` produces an itinerary using live Supabase data when `retrievalMode` is `"supabase"`.
+- Verify `/loading → /results` produces an itinerary, and that it then appears on `/history`.

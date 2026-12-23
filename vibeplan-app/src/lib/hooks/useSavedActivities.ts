@@ -1,17 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { type HomeActivity } from "@/lib/homeActivities";
-import { supabase } from "@/lib/supabaseClient";
-import { mapDbDealToActivity } from "@/lib/deals";
+import type { SavedDeal } from "@/lib/homeActivities";
 import { getOrInitializeSessionId } from "@/lib/browserSession";
 
 const savedActivitiesKey = "vibeplan:saved-activities";
 const savedActivitiesEvent = "vibeplan:saved-activities-change";
-
-type SavedActivityRow = {
-  deal_id: string;
-};
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function readSavedIds() {
   if (typeof window === "undefined") return [];
@@ -61,142 +56,97 @@ function parseSavedSnapshot(snapshot: string) {
   }
 }
 
+async function fetchSavedDeals(): Promise<SavedDeal[]> {
+  const sessionId = encodeURIComponent(getOrInitializeSessionId());
+  const response = await fetch(`/api/saved?sessionId=${sessionId}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`Loading saved deals failed: ${response.status}`);
+  return (await response.json()).saved;
+}
+
+async function sendSavedChange(
+  method: "POST" | "DELETE",
+  change: { dealIds: string[] } | { dealId: string }
+) {
+  const response = await fetch("/api/saved", {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId: getOrInitializeSessionId(), ...change }),
+    // Lets the request finish if the user leaves the page.
+    keepalive: true,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`Updating saved deals failed: ${response.status}`);
+}
+
+// Requests run one at a time, across every component using the hook, so they cannot overtake
+// each other.
+let lastRequest: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(request: () => Promise<T>) {
+  const result = lastRequest.then(request);
+  lastRequest = result.catch(() => {});
+  return result;
+}
+
+/** How many toggles of each deal the database has not confirmed yet. */
+const pendingToggles = new Map<string, number>();
+
 export function useSavedActivities() {
   const savedSnapshot = useSyncExternalStore(
     subscribeToSavedIds,
     getSavedSnapshot,
     getServerSnapshot
   );
-  
+
   const savedIds = useMemo(
     () => parseSavedSnapshot(savedSnapshot),
     [savedSnapshot]
   );
-  
+
   const savedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
-  
-  const [dbSavedActivities, setDbSavedActivities] = useState<HomeActivity[]>([]);
-  const [isCheckingSavedIds, setIsCheckingSavedIds] = useState(true);
-  const [isFetchingSavedDeals, setIsFetchingSavedDeals] = useState(false);
 
-  // Sync list of saved IDs from Supabase on mount
+  const [savedDeals, setSavedDeals] = useState<SavedDeal[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  // Merge localStorage and the database on mount
   useEffect(() => {
-    let isActive = true;
+    async function syncSavedDeals() {
+      const deals = await fetchSavedDeals();
+      setSavedDeals(deals);
 
-    async function syncSavedIds() {
-      const sessionId = getOrInitializeSessionId();
-      if (!sessionId) {
-        setIsCheckingSavedIds(false);
-        return;
-      }
+      const localIds = readSavedIds();
+      const localIdSet = new Set(localIds);
+      const onlyInDb = deals
+        .map((deal) => deal.id)
+        .filter((id) => !localIdSet.has(id) && !pendingToggles.has(id));
+      if (onlyInDb.length) writeSavedIds([...localIds, ...onlyInDb]);
 
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-      if (!supabaseUrl || !supabaseKey || supabaseUrl.includes("placeholder")) {
-        setIsCheckingSavedIds(false);
-        return;
-      }
-
-      try {
-        const { data, error } = await supabase
-          .from("saved_activities")
-          .select("deal_id")
-          .eq("session_id", sessionId);
-
-        if (error) {
-          console.error("Error syncing saved activities from Supabase:", error);
-          return;
-        }
-
-        if (data) {
-          const fetchedIds = (data as SavedActivityRow[]).map((row) => row.deal_id);
-          const localIds = readSavedIds();
-          const fetchedSet = new Set(fetchedIds);
-          
-          const isSame = localIds.length === fetchedIds.length && localIds.every(id => fetchedSet.has(id));
-          if (!isSame && isActive) {
-            writeSavedIds(fetchedIds);
-          }
-        }
-      } catch (err) {
-        console.error("Failed to connect to Supabase to sync saved activities:", err);
-      } finally {
-        if (isActive) {
-          setIsCheckingSavedIds(false);
-        }
+      // Saved while the database was unavailable. IDs it does not know stay in localStorage
+      // and are tried once per page load.
+      const dbIds = new Set(deals.map((deal) => deal.id));
+      const onlyLocal = localIds.filter((id) => !dbIds.has(id));
+      if (onlyLocal.length) {
+        await sendSavedChange("POST", { dealIds: onlyLocal });
+        setSavedDeals(await fetchSavedDeals());
       }
     }
 
-    syncSavedIds();
-
-    return () => {
-      isActive = false;
-    };
+    enqueue(syncSavedDeals)
+      .catch((err) => {
+        console.error("Failed to sync saved activities:", err);
+        setError("We couldn't load all your saved activities. Please refresh to try again.");
+      })
+      .finally(() => setIsLoading(false));
   }, []);
 
-  // Fetch dynamic saved activities from Supabase when savedIds changes
-  useEffect(() => {
-    let isActive = true;
-
-    async function fetchSavedDeals() {
-      if (isCheckingSavedIds) return;
-
-      if (savedIds.length === 0) {
-        setDbSavedActivities([]);
-        setIsFetchingSavedDeals(false);
-        return;
-      }
-      
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-      
-      if (!supabaseUrl || !supabaseKey || supabaseUrl.includes("placeholder")) {
-        setIsFetchingSavedDeals(false);
-        return;
-      }
-      
-      setIsFetchingSavedDeals(true);
-
-      try {
-        const { data, error } = await supabase
-          .from("deals")
-          .select("*")
-          .in("id", savedIds);
-          
-        if (error) {
-          console.error("Error fetching saved deals from Supabase:", error);
-          return;
-        }
-        
-        if (data && isActive) {
-          const mapped = data.map((deal, idx) => mapDbDealToActivity(deal, idx));
-          setDbSavedActivities(mapped);
-        }
-      } catch (err) {
-        console.error("Failed to connect to Supabase to fetch saved deals:", err);
-      } finally {
-        if (isActive) {
-          setIsFetchingSavedDeals(false);
-        }
-      }
-    }
-    
-    fetchSavedDeals();
-
-    return () => {
-      isActive = false;
-    };
-  }, [isCheckingSavedIds, savedIds]);
-
-  // Sort dynamic saved activities to match local storage order
-  const savedActivities = useMemo(() => {
-    const idToIndexMap = new Map(savedIds.map((id, index) => [id, index]));
-    return [...dbSavedActivities].sort((a, b) => {
-      const idxA = idToIndexMap.get(a.id) ?? 999;
-      const idxB = idToIndexMap.get(b.id) ?? 999;
-      return idxA - idxB;
-    });
-  }, [dbSavedActivities, savedIds]);
+  const savedActivities = useMemo(
+    () => savedDeals.filter((deal) => savedIdSet.has(deal.id)),
+    [savedDeals, savedIdSet]
+  );
 
   const isSaved = useCallback(
     (activityId: string) => savedIdSet.has(activityId),
@@ -205,49 +155,38 @@ export function useSavedActivities() {
 
   const toggleSaved = useCallback(async (activityId: string) => {
     const currentIds = readSavedIds();
-    const isCurrentlySaved = currentIds.includes(activityId);
-    
+
     // Update local storage immediately for responsive UI
-    const nextIds = isCurrentlySaved
-      ? currentIds.filter((id) => id !== activityId)
-      : [activityId, ...currentIds];
-    writeSavedIds(nextIds);
+    writeSavedIds(
+      currentIds.includes(activityId)
+        ? currentIds.filter((id) => id !== activityId)
+        : [activityId, ...currentIds]
+    );
 
-    // Update Supabase in background
-    const sessionId = getOrInitializeSessionId();
-    if (!sessionId) return;
-
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    if (!supabaseUrl || !supabaseKey || supabaseUrl.includes("placeholder")) {
-      return;
-    }
-
+    pendingToggles.set(activityId, (pendingToggles.get(activityId) ?? 0) + 1);
     try {
-      if (isCurrentlySaved) {
-        await supabase
-          .from("saved_activities")
-          .delete()
-          .eq("session_id", sessionId)
-          .eq("deal_id", activityId);
-      } else {
-        await supabase
-          .from("saved_activities")
-          .insert({
-            session_id: sessionId,
-            deal_id: activityId
-          });
-      }
+      // Reads the state when the request runs, not when it was clicked, so after quick
+      // toggles the last request always sends the final state.
+      await enqueue(() =>
+        readSavedIds().includes(activityId)
+          ? sendSavedChange("POST", { dealIds: [activityId] })
+          : sendSavedChange("DELETE", { dealId: activityId })
+      );
     } catch (err) {
-      console.error("Failed to update saved activity in Supabase:", err);
+      console.error("Failed to update saved activity:", err);
+      setError("We couldn't update your saved activities. Please try again.");
+      // A failed save stays in localStorage for the next page load to upload. A failed unsave
+      // is still in the database, so show it again unless another toggle is on its way.
+      const ids = readSavedIds();
+      if (pendingToggles.get(activityId) === 1 && !ids.includes(activityId)) {
+        writeSavedIds([activityId, ...ids]);
+      }
+    } finally {
+      const left = pendingToggles.get(activityId)! - 1;
+      if (left) pendingToggles.set(activityId, left);
+      else pendingToggles.delete(activityId);
     }
   }, []);
 
-  return {
-    savedActivities,
-    savedIds,
-    isLoading: isCheckingSavedIds || isFetchingSavedDeals,
-    isSaved,
-    toggleSaved,
-  };
+  return { savedActivities, isLoading, error, isSaved, toggleSaved };
 }

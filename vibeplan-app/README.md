@@ -41,14 +41,14 @@ npm install
 npm run dev        # http://localhost:3000
 ```
 
-Copy `.env.example` to `.env.local` and fill in your Supabase and Mapbox credentials. The itinerary agent and search embeddings both run on SoCLaaS with `SOCLAAS_API_KEY`. Without it, itineraries are built in code from keyword search results; without `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` the itinerary map shows a setup fallback.
+Copy `.env.example` to `.env.local` and fill in your Neon and Mapbox credentials. The itinerary agent and search embeddings both run on SoCLaaS with `SOCLAAS_API_KEY`. Without it, itineraries are built in code from keyword search results; without `NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN` the itinerary map shows a setup fallback.
 
 ## RAG setup
 
-Itinerary search runs over `src/data/deals.json` and needs no database. After changing that file, refresh the embeddings (needs `SOCLAAS_API_KEY` in `.env.local`):
+Itinerary search runs over the active deals in Neon. The scraper embeds each new deal as it saves it. To fill an empty database with the older bundled deals, run (needs `DATABASE_URL` in `.env.local`):
 
 ```bash
-npm run embed:deals
+node --env-file=.env.local scripts/import-deals.mjs
 ```
 
 See [How the hybrid RAG works](../README.md#how-the-hybrid-rag-works).

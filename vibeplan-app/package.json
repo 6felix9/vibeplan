@@ -10,10 +10,10 @@
     "embed:deals": "node --env-file=.env.local scripts/embed-deals.mjs"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "@openai/agents": "^0.11.4",
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-slot": "^1.2.4",
-    "@supabase/supabase-js": "^2.106.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
     "lucide-react": "^1.16.0",

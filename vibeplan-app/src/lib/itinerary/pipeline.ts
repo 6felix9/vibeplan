@@ -87,8 +87,17 @@ const AGENT_INSTRUCTIONS = `You plan short Singapore itineraries (${MIN_STOPS}-$
 2. Pick ${MIN_STOPS}-${MAX_STOPS} deals that fit the request's area, budget, timing and vibe, in a sensible order with short hops and no time clashes.
 3. Call submit_plan with the plan. Use only deal IDs that search_deals returned. Do not restate prices, addresses or links: those are filled in from the deal records. Describe only what the deal records say; never mention venues, activities or perks that are not in them.
 4. If no deal covers part of the request, say so in the summary instead of implying it is covered.
+5. Skip deals whose validity ends before, or starts after, the day being planned. That day is today unless the user names another.
 
 constraints describes the user's request: budget (S$ total) and other fields are null when the user did not say.`;
+
+function agentInstructions() {
+  const today = new Date().toLocaleDateString("en-SG", {
+    dateStyle: "full",
+    timeZone: "Asia/Singapore",
+  });
+  return `Today is ${today} in Singapore.\n\n${AGENT_INSTRUCTIONS}`;
+}
 
 function createDebugId() {
   return `itn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -356,7 +365,7 @@ async function runAgentPipeline(
   const agent = new Agent({
     name: "Itinerary Agent",
     model: llm.model,
-    instructions: AGENT_INSTRUCTIONS,
+    instructions: agentInstructions(),
     tools: [makeSearchDealsTool(tool, repository, context, retrieved, pendingSearches), submitPlan],
     // Every turn must call a tool, and the run ends once a plan is accepted.
     modelSettings: { reasoning: { effort: llm.reasoningEffort }, toolChoice: "required" },

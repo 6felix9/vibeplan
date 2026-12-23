@@ -1,6 +1,6 @@
 telethon
 python-dotenv
-supabase
+psycopg[binary]
 openai
 pydantic
 tenacity
