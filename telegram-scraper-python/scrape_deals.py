@@ -57,7 +57,7 @@ PHOTO_MAX_SIZE = (960, 960)  # pixels; enough for the deal panel, the largest pl
 PHOTO_QUALITY = 75
 
 SINGAPORE = timezone(timedelta(hours=8))
-FIRST_RUN_LIMIT = 35       # posts read from a channel with no rows yet
+FIRST_RUN_LIMIT = 10       # posts read from a channel with no rows yet
 MAX_POSTS_PER_RUN = 200    # per channel
 CHUNK_SIZE = 5             # posts sent to the model at the same time
 STUCK_AFTER = timedelta(days=7)
@@ -75,6 +75,7 @@ ALLOWED_CATEGORIES = {
     "Culture",
     "Promo",
 }
+MAX_TITLE_LENGTH = 70
 PLACEHOLDER_TITLES = {"", "featured deal", "untitled", "not applicable", "n/a", "none"}
 DEAL_COLUMNS = [
     "id",
@@ -204,12 +205,19 @@ def clean_text(value: str) -> str:
     return value.replace("\x00", "").encode("utf-8", "ignore").decode().strip()
 
 
+def shorten_title(title: str) -> str:
+    """The model is asked for 45 characters but often goes a little over. Cut only long titles, between words."""
+    if len(title) <= MAX_TITLE_LENGTH:
+        return title
+    return title[:MAX_TITLE_LENGTH + 1].rsplit(" ", 1)[0][:MAX_TITLE_LENGTH].rstrip(" ,:;&+-–—(") + "…"
+
+
 def normalize_deal(extraction: DealExtraction) -> dict:
     deal = {
         key: clean_text(value) if isinstance(value, str) else value
         for key, value in extraction.model_dump().items()
     }
-    deal["title"] = deal["title"][:45].strip()
+    deal["title"] = shorten_title(deal["title"])
     if deal["category"] not in ALLOWED_CATEGORIES:
         deal["category"] = "Offer"
     deal["tags"] = [tag for tag in (clean_text(tag).lower() for tag in deal["tags"]) if tag][:3]
