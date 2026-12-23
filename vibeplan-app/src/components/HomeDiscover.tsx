@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
@@ -76,6 +76,46 @@ function shuffleActivities(activities: HomeActivity[]) {
   }
 
   return shuffled;
+}
+
+const THREE_COLUMNS = "(min-width: 640px)";
+const FOUR_COLUMNS = "(min-width: 1280px)";
+
+function subscribeToColumnCount(onChange: () => void) {
+  const queries = [THREE_COLUMNS, FOUR_COLUMNS].map((q) => window.matchMedia(q));
+  queries.forEach((q) => q.addEventListener("change", onChange));
+  return () => queries.forEach((q) => q.removeEventListener("change", onChange));
+}
+
+function getColumnCount() {
+  if (window.matchMedia(FOUR_COLUMNS).matches) return 4;
+  return window.matchMedia(THREE_COLUMNS).matches ? 3 : 2;
+}
+
+/** Rough card height in px, only used to pick the shortest column. */
+function estimateCardHeight(activity: HomeActivity, isMobile: boolean) {
+  const [mobileImage, desktopImage] = activity.imageClass
+    .split(" ")
+    .map((c) => parseFloat(c.replace(/^(sm:)?h-\[?/, "")) * (c.includes("rem") ? 16 : 4));
+  const titleLines = Math.ceil(activity.title.length / (isMobile ? 18 : 27));
+  return (isMobile ? mobileImage + 130 : desktopImage + 160) + titleLines * (isMobile ? 20 : 25);
+}
+
+/**
+ * Puts each card in the shortest column so far, so lower cards fill the gaps.
+ * Cards added at the end never move the ones already placed.
+ */
+function packColumns(activities: HomeActivity[], columnCount: number) {
+  const columns = Array.from({ length: columnCount }, () => ({
+    height: 0,
+    items: [] as { activity: HomeActivity; index: number }[],
+  }));
+  activities.forEach((activity, index) => {
+    const shortest = columns.reduce((a, b) => (b.height < a.height ? b : a));
+    shortest.items.push({ activity, index });
+    shortest.height += estimateCardHeight(activity, columnCount === 2);
+  });
+  return columns.map((column) => column.items);
 }
 
 export function HomeDiscover({ initialActivities }: { initialActivities: HomeActivity[] }) {
@@ -171,6 +211,12 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
   const visibleActivities = useMemo(
     () => featuredActivities.slice(0, visibleCount),
     [featuredActivities, visibleCount]
+  );
+
+  const columnCount = useSyncExternalStore(subscribeToColumnCount, getColumnCount, () => 2);
+  const columns = useMemo(
+    () => packColumns(visibleActivities, columnCount),
+    [visibleActivities, columnCount]
   );
 
   useEffect(() => {
@@ -350,94 +396,97 @@ export function HomeDiscover({ initialActivities }: { initialActivities: HomeAct
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 items-start">
-            {visibleActivities.map((activity, index) => (
-              <div
-                key={activity.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => setSelectedActivity(activity)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setSelectedActivity(activity);
-                  }
-                }}
-                className={cn(
-                  "group w-full rounded-lg border border-red-100 bg-[#fffdf8] p-1.5 text-left shadow-[0_10px_24px_rgba(93,28,28,0.1)] transition-all duration-300 hover:-translate-y-1 hover:rotate-0 hover:border-red-300 hover:shadow-[0_18px_44px_rgba(93,28,28,0.18)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 sm:p-2.5",
-                  activity.noteClass
-                )}
-              >
-                <div className="relative mb-2 overflow-hidden rounded-md bg-red-50">
-                  <div className={cn("relative w-full", activity.imageClass)}>
-                    <Image
-                      src={activity.image}
-                      alt={activity.title}
-                      fill
-                      sizes="(min-width: 1280px) 22vw, (min-width: 640px) 30vw, 48vw"
-                      className="object-cover transition-transform duration-500 group-hover:scale-105"
-                      priority={index < 3}
-                    />
-                  </div>
-                  <div className="absolute left-2 top-2 rounded-full bg-[#d72d2d] px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm">
-                    {activity.category}
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={isSaved(activity.id) ? `Unsave ${activity.title}` : `Save ${activity.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleSaved(activity.id);
+          <div className="flex items-start gap-2.5 sm:gap-4">
+            {columns.map((column, columnIndex) => (
+              <div key={columnIndex} className="flex min-w-0 flex-1 flex-col gap-2.5 sm:gap-4">
+                {column.map(({ activity, index }) => (
+                  <div
+                    key={activity.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedActivity(activity)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedActivity(activity);
+                      }
                     }}
-                    className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/92 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
+                    className={cn(
+                      "group w-full rounded-lg border border-red-100 bg-[#fffdf8] p-1.5 text-left shadow-[0_10px_24px_rgba(93,28,28,0.1)] transition-all duration-300 hover:-translate-y-1 hover:rotate-0 hover:border-red-300 hover:shadow-[0_18px_44px_rgba(93,28,28,0.18)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 sm:p-2.5",
+                      activity.noteClass
+                    )}
                   >
-                    <Heart className={cn("h-4 w-4", isSaved(activity.id) ? "fill-current" : "")} />
-                  </button>
-                  {activity.discount && (
-                    <div className="absolute bottom-2 right-2 max-w-[78%] rounded-full bg-white/92 px-2 py-0.5 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:max-w-none sm:text-[10px]">
-                      {activity.discount}
-                    </div>
-                  )}
-                </div>
-
-                <div className="relative space-y-2 px-0.5 pb-0.5 sm:px-1">
-                  <span className="absolute -right-1 -top-5 h-6 w-9 rotate-6 rounded-sm bg-red-500/15 sm:-top-6 sm:h-7 sm:w-10" />
-                  <div>
-                    <h2 className="pr-4 font-serif text-base leading-tight text-primary sm:pr-6 sm:text-xl">
-                      {activity.title}
-                    </h2>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground sm:text-xs sm:leading-5">
-                      {activity.description}
-                    </p>
-                  </div>
-
-                  <div className="grid gap-1 overflow-hidden text-[11px] leading-tight text-primary/80 sm:text-xs">
-                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                      <Tag className="h-3 w-3 shrink-0 text-[#d72d2d]" />
-                      <span className="truncate">{activity.price}</span>
-                    </div>
-                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                      <Clock className="h-3 w-3 shrink-0 text-[#d72d2d]" />
-                      <span className="truncate">{activity.time}</span>
-                    </div>
-                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                      <MapPin className="h-3 w-3 shrink-0 text-[#d72d2d]" />
-                      <span className="truncate">{activity.location}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1 sm:gap-1.5">
-                    {activity.tags.map((tag) => (
-                      <Badge
-                        key={tag}
-                        variant="outline"
-                        className="border-red-200 bg-white/70 px-1.5 py-0 text-[9px] sm:px-2 sm:text-[10px]"
+                    <div className="relative mb-2 overflow-hidden rounded-md bg-red-50">
+                      <div className={cn("relative w-full", activity.imageClass)}>
+                        <Image
+                          src={activity.image}
+                          alt={activity.title}
+                          fill
+                          sizes="(min-width: 1280px) 22vw, (min-width: 640px) 30vw, 48vw"
+                          className="object-cover transition-transform duration-500 group-hover:scale-105"
+                          priority={index < 3}
+                        />
+                      </div>
+                      <div className="absolute left-2 top-2 rounded-full bg-[#d72d2d] px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm">
+                        {activity.category}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={isSaved(activity.id) ? `Unsave ${activity.title}` : `Save ${activity.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSaved(activity.id);
+                        }}
+                        className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white/92 text-[#d72d2d] shadow-sm transition hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2"
                       >
-                        {tag}
-                      </Badge>
-                    ))}
+                        <Heart className={cn("h-4 w-4", isSaved(activity.id) ? "fill-current" : "")} />
+                      </button>
+                      {activity.discount && (
+                        <div className="absolute bottom-2 right-2 max-w-[78%] rounded-full bg-white/92 px-2 py-0.5 text-[9px] font-semibold leading-tight text-[#d72d2d] shadow-sm sm:max-w-none sm:text-[10px]">
+                          {activity.discount}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="relative space-y-2 px-0.5 pb-0.5 sm:px-1">
+                      <div>
+                        <h2 className="pr-4 font-serif text-base leading-tight text-primary sm:pr-6 sm:text-xl">
+                          {activity.title}
+                        </h2>
+                        <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground sm:text-xs sm:leading-5">
+                          {activity.description}
+                        </p>
+                      </div>
+
+                      <div className="grid gap-1 overflow-hidden text-[11px] leading-tight text-primary/80 sm:text-xs">
+                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                          <Tag className="h-3 w-3 shrink-0 text-[#d72d2d]" />
+                          <span className="truncate">{activity.price}</span>
+                        </div>
+                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                          <Clock className="h-3 w-3 shrink-0 text-[#d72d2d]" />
+                          <span className="truncate">{activity.time}</span>
+                        </div>
+                        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                          <MapPin className="h-3 w-3 shrink-0 text-[#d72d2d]" />
+                          <span className="truncate">{activity.location}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1 sm:gap-1.5">
+                        {activity.tags.map((tag) => (
+                          <Badge
+                            key={tag}
+                            variant="outline"
+                            className="border-red-200 bg-white/70 px-1.5 py-0 text-[9px] sm:px-2 sm:text-[10px]"
+                          >
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                </div>
+                ))}
               </div>
             ))}
           </div>
