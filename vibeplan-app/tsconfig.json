@@ -39,6 +39,7 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
+    "bench",
     "node_modules",
     "test-*.ts",
     "test_*.py",
