@@ -1,0 +1,4 @@
+# Reports and results stay local
+REPORT.md
+results/*
+!results/.gitkeep
